@@ -718,9 +718,16 @@ async function handleWebRequest(req) {
       if (!isAdmin) return json({ error: "Потрібна авторизація" }, 401);
 
       if (method === "GET" && path === "/api/admin/holter") {
+        const fromParam = (url.searchParams.get("from") || "").slice(0, 10);
+        const toParam = (url.searchParams.get("to") || "").slice(0, 10);
         const monthPrefix = (url.searchParams.get("month") || uaNowParts().dateStr.slice(0, 7)).slice(0, 7);
+        const useRange = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) && /^\d{4}-\d{2}-\d{2}$/.test(toParam);
+        const bkFilter = useRange
+          ? `visit_date=gte.${encodeURIComponent(fromParam)}&visit_date=lte.${encodeURIComponent(toParam)}`
+          : `visit_date=like.${encodeURIComponent(monthPrefix)}*`;
+
         const [holterBookings, rawStore] = await Promise.all([
-          sb(`bookings?service_id=eq.holter_12&visit_date=like.${encodeURIComponent(monthPrefix)}*&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc`),
+          sb(`bookings?service_id=eq.holter_12&${bkFilter}&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=2000`),
           getSetting("holter_payouts_json", "{}").catch(() => "{}"),
         ]);
         let store = { by_booking: {}, manual: [] };
@@ -751,7 +758,9 @@ async function handleWebRequest(req) {
         });
 
         for (const m of store.manual) {
-          if (String(m.visit_date || "").startsWith(monthPrefix)) {
+          const md = String(m.visit_date || "").slice(0, 10);
+          const inRange = useRange ? (md >= fromParam && md <= toParam) : md.startsWith(monthPrefix);
+          if (inRange) {
             items.push({
               key: m.id,
               kind: "manual",
@@ -778,6 +787,8 @@ async function handleWebRequest(req) {
 
         return json({
           month: monthPrefix,
+          from: useRange ? fromParam : `${monthPrefix}-01`,
+          to: useRange ? toParam : `${monthPrefix}-31`,
           items,
           summary: {
             count: items.length,
@@ -800,10 +811,16 @@ async function handleWebRequest(req) {
           };
         } catch {}
 
-        if (body.action === "mark_month_paid" && body.month) {
-          const monthPrefix = String(body.month).slice(0, 7);
+        if ((body.action === "mark_month_paid" && body.month) || (body.action === "mark_period_paid" && body.from && body.to)) {
+          const useRange = body.action === "mark_period_paid";
+          const fromD = String(body.from || "").slice(0, 10);
+          const toD = String(body.to || "").slice(0, 10);
+          const monthPrefix = String(body.month || "").slice(0, 7);
+          const bkFilter = useRange
+            ? `visit_date=gte.${encodeURIComponent(fromD)}&visit_date=lte.${encodeURIComponent(toD)}`
+            : `visit_date=like.${encodeURIComponent(monthPrefix)}*`;
           const holterBookings = await sb(
-            `bookings?service_id=eq.holter_12&visit_date=like.${encodeURIComponent(monthPrefix)}*&status=not.in.(cancelled,no_show)&select=id`
+            `bookings?service_id=eq.holter_12&${bkFilter}&status=not.in.(cancelled,no_show)&select=id&limit=2000`
           );
           for (const b of holterBookings) {
             const k = String(b.id);
@@ -811,7 +828,9 @@ async function handleWebRequest(req) {
             if (Number(cur.fee) > 0) store.by_booking[k] = { ...cur, paid: true };
           }
           for (const m of store.manual) {
-            if (String(m.visit_date || "").startsWith(monthPrefix) && Number(m.fee) > 0) {
+            const md = String(m.visit_date || "").slice(0, 10);
+            const inRange = useRange ? (md >= fromD && md <= toD) : md.startsWith(monthPrefix);
+            if (inRange && Number(m.fee) > 0) {
               m.paid = true;
             }
           }
@@ -916,9 +935,16 @@ async function handleWebRequest(req) {
       }
 
       if (method === "GET" && path === "/api/admin/export") {
+        const fromParam = (url.searchParams.get("from") || "").slice(0, 10);
+        const toParam = (url.searchParams.get("to") || "").slice(0, 10);
         const monthPrefix = (url.searchParams.get("month") || uaNowParts().dateStr.slice(0, 7)).slice(0, 7);
+        const useRange = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) && /^\d{4}-\d{2}-\d{2}$/.test(toParam);
+        const bkFilter = useRange
+          ? `visit_date=gte.${encodeURIComponent(fromParam)}&visit_date=lte.${encodeURIComponent(toParam)}`
+          : `visit_date=like.${encodeURIComponent(monthPrefix)}*`;
+
         const [rows, store, dobMap] = await Promise.all([
-          sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&order=visit_date.asc,visit_time.asc`),
+          sb(`bookings?${bkFilter}&order=visit_date.asc,visit_time.asc&limit=5000`),
           getHolterStore(),
           getDobMap(),
         ]);
@@ -926,10 +952,15 @@ async function handleWebRequest(req) {
           .filter((b) => b.service_id === "holter_12" && b.status !== "cancelled" && b.status !== "no_show")
           .reduce((s, b) => s + Number(store.by_booking[String(b.id)]?.fee || 0), 0);
         const holterManualFees = store.manual
-          .filter((m) => String(m.visit_date || "").startsWith(monthPrefix))
+          .filter((m) => {
+            const md = String(m.visit_date || "").slice(0, 10);
+            return useRange ? (md >= fromParam && md <= toParam) : md.startsWith(monthPrefix);
+          })
           .reduce((s, m) => s + Number(m.fee || 0), 0);
         return json({
           month: monthPrefix,
+          from: useRange ? fromParam : `${monthPrefix}-01`,
+          to: useRange ? toParam : `${monthPrefix}-31`,
           bookings: attachDob(rows, dobMap),
           skakun_total: holterBookingFees + holterManualFees,
         });
@@ -1154,10 +1185,15 @@ async function handleWebRequest(req) {
         const weekEnd = sunDt.toISOString().slice(0, 10);
 
         const [selY, selM] = selectedDate.split("-").map(Number);
+        const yearStart = `${selY}-01-01`;
+        const yearEnd = `${selY}-12-31`;
         const monthPrefix = selectedDate.slice(0, 7);
         const monthDaysCount = new Date(Date.UTC(selY, selM, 0)).getUTCDate();
         const monthStart = `${monthPrefix}-01`;
         const monthEnd = `${monthPrefix}-${String(monthDaysCount).padStart(2, "0")}`;
+
+        const fromCustom = (url.searchParams.get("from") || "").slice(0, 10);
+        const toCustom = (url.searchParams.get("to") || "").slice(0, 10);
 
         let bookingsQuery = `bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc,id.asc`;
         if (searchQ) {
@@ -1167,6 +1203,10 @@ async function handleWebRequest(req) {
           bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(weekStart)}&visit_date=lte.${encodeURIComponent(weekEnd)}&order=visit_date.asc,visit_time.asc&limit=250`;
         } else if (range === "month") {
           bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(monthStart)}&visit_date=lte.${encodeURIComponent(monthEnd)}&order=visit_date.asc,visit_time.asc&limit=500`;
+        } else if (range === "year") {
+          bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(yearStart)}&visit_date=lte.${encodeURIComponent(yearEnd)}&order=visit_date.desc,visit_time.asc&limit=500`;
+        } else if (range === "custom" && /^\d{4}-\d{2}-\d{2}$/.test(fromCustom) && /^\d{4}-\d{2}-\d{2}$/.test(toCustom)) {
+          bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(fromCustom)}&visit_date=lte.${encodeURIComponent(toCustom)}&order=visit_date.asc,visit_time.asc&limit=1000`;
         } else if (range === "unpaid") {
           bookingsQuery = `bookings?visit_date=lte.${encodeURIComponent(todayStr)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&order=visit_date.desc,visit_time.asc&limit=150`;
         } else if (range === "all") {
@@ -1178,8 +1218,8 @@ async function handleWebRequest(req) {
         end14Dt.setUTCDate(end14Dt.getUTCDate() + 13);
         const end14Str = end14Dt.toISOString().slice(0, 10);
 
-        const calFetchStart = range === "month" ? monthStart : range === "week" ? weekStart : todayStr;
-        const calFetchEnd = range === "month" ? monthEnd : range === "week" ? weekEnd : end14Str;
+        const calFetchStart = range === "year" ? yearStart : range === "month" ? monthStart : range === "week" ? weekStart : todayStr;
+        const calFetchEnd = range === "year" ? yearEnd : range === "month" ? monthEnd : range === "week" ? weekEnd : end14Str;
         const blocksFetchStart = calFetchStart < todayStr ? calFetchStart : todayStr;
 
         const [rawBookings, callbacks, allBlocks, dayRows, monthRows, calBookings, sc, holterStore, dobMap, unpaidPastCand, allHolterCand] = await Promise.all([
@@ -1188,7 +1228,7 @@ async function handleWebRequest(req) {
           sb(`blocked_slots?block_date=gte.${encodeURIComponent(blocksFetchStart)}&order=block_date.asc,block_time.asc`),
           sb(`bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc`),
           sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&select=id,service_id,status,payment_status,paid_amount,price,source`),
-          sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration,payment_status`),
+          sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration,payment_status&limit=5000`),
           getScheduleConfig(),
           getHolterStore(),
           getDobMap(),
@@ -1303,9 +1343,48 @@ async function handleWebRequest(req) {
         };
 
         let calendarDays = [];
+        let calendarMonths = [];
         let calendarMode = "days14";
 
-        if (range === "week") {
+        if (range === "year") {
+          calendarMode = "year";
+          const curMonthPrefix = todayStr.slice(0, 7);
+          const byMon = {};
+          for (const r of calBookings) {
+            const mp = String(r.visit_date || "").slice(0, 7);
+            if (!byMon[mp]) byMon[mp] = { count: 0, upcoming: 0, unclosed: 0, paid: 0 };
+            const ms = byMon[mp];
+            ms.count += 1;
+            const isPassed = hasVisitPassed(r.visit_date, r.visit_time, todayStr, nowKyiv);
+            if (isPassed) {
+              if (r.payment_status === "unpaid") ms.unclosed += 1;
+            } else {
+              ms.upcoming += 1;
+            }
+            if (r.payment_status === "cash" || r.payment_status === "card") ms.paid += 1;
+          }
+          for (let m = 1; m <= 12; m++) {
+            const mp = `${selY}-${String(m).padStart(2, "0")}`;
+            const ms = byMon[mp] || { count: 0, upcoming: 0, unclosed: 0, paid: 0 };
+            let mStatus = "free";
+            if (ms.unclosed > 0) mStatus = "unclosed";
+            else if (ms.count > 0 && ms.upcoming === 0) mStatus = "done";
+            else if (ms.count > 0) mStatus = "upcoming";
+            else if (mp < curMonthPrefix) mStatus = "past_empty";
+            calendarMonths.push({
+              month: mp,
+              m,
+              year: selY,
+              count: ms.count,
+              unclosed_count: ms.unclosed,
+              upcoming_count: ms.upcoming,
+              paid_count: ms.paid,
+              day_status: mStatus,
+              is_current: mp === curMonthPrefix,
+              is_selected: mp === monthPrefix,
+            });
+          }
+        } else if (range === "week") {
           const satIso = shiftIsoDate(weekStart, 5);
           const sunIso = shiftIsoDate(weekStart, 6);
           const showWeekends =
@@ -1382,6 +1461,7 @@ async function handleWebRequest(req) {
           full_day_block: fullDayBlock,
           calendar_14: calendarDays,
           calendar_days: calendarDays,
+          calendar_months: calendarMonths,
           calendar_mode: calendarMode,
           stats_day: summarize(dayRows),
           stats_month: monthSummary,

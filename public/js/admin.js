@@ -7,14 +7,22 @@
     token: localStorage.getItem("ehopuls_admin_token") || sessionStorage.getItem("ehopuls_admin_token") || "",
     catalog: null,
     date: new Date().toISOString().slice(0, 10),
-    holterMonth: new Date().toISOString().slice(0, 7),
+    holterMode: "month",
+    holterAnchor: new Date().toISOString().slice(0, 10),
+    holterFrom: new Date().toISOString().slice(0, 7) + "-01",
+    holterTo: new Date().toISOString().slice(0, 10),
+    holterLabel: "",
     holterData: null,
+    finMode: "month",
+    finAnchor: new Date().toISOString().slice(0, 10),
     finFrom: new Date().toISOString().slice(0, 7) + "-01",
     finTo: new Date().toISOString().slice(0, 10),
-    finYear: new Date().getFullYear(),
+    finLabel: "",
     finData: null,
     lastRefreshAt: Date.now(),
     range: "day",
+    schedFrom: new Date().toISOString().slice(0, 7) + "-01",
+    schedTo: new Date().toISOString().slice(0, 10),
     searchQuery: "",
     activeTab: "schedule",
     dashboard: null,
@@ -83,13 +91,21 @@
   async function enterApp() {
     document.getElementById("loginView").style.display = "none";
     document.getElementById("appView").style.display = "block";
+    const today = todayIsoLocal();
+    state.date = today;
+    state.schedFrom = today.slice(0, 7) + "-01";
+    state.schedTo = today;
+    state.finAnchor = today;
+    state.holterAnchor = today;
     document.getElementById("datePicker").value = state.date;
     document.getElementById("blockDate").value = state.date;
-    document.getElementById("holterMonthPicker").value = state.holterMonth;
-    document.getElementById("finFrom").value = state.finFrom;
-    document.getElementById("finTo").value = state.finTo;
-    const finYearBtn = document.getElementById("finYearBtn");
-    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
+    const sf = document.getElementById("schedFrom");
+    const st = document.getElementById("schedTo");
+    if (sf) sf.value = state.schedFrom;
+    if (st) st.value = state.schedTo;
+    syncScheduleExportLabel();
+    syncFinanceBounds();
+    syncHolterBounds();
 
     if (!state.catalog) {
       state.catalog = await fetch("/api/catalog").then((r) => r.json());
@@ -100,6 +116,126 @@
     await loadHolter();
     await loadFinance();
     await loadSettings();
+  }
+
+  function fmtLocalDate(dt) {
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
+  function computePeriodBounds(mode, anchorIso) {
+    const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(anchorIso || "")) ? anchorIso : todayIsoLocal();
+    const [y, m, d] = clean.split("-").map(Number);
+    const shortFmt = (iso) => `${Number(iso.slice(8, 10))} ${UA_MON[Number(iso.slice(5, 7)) - 1]}`;
+
+    if (mode === "day") {
+      return { from: clean, to: clean, label: `${d} ${UA_MON[m - 1]} ${y}` };
+    }
+    if (mode === "week") {
+      const dt = new Date(y, m - 1, d);
+      const dow = dt.getDay();
+      const diffMon = dow === 0 ? -6 : 1 - dow;
+      const mon = new Date(y, m - 1, d + diffMon);
+      const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+      const from = fmtLocalDate(mon);
+      const to = fmtLocalDate(sun);
+      return { from, to, label: `${shortFmt(from)} — ${shortFmt(to)} ${sun.getFullYear()}` };
+    }
+    if (mode === "year") {
+      return { from: `${y}-01-01`, to: `${y}-12-31`, label: `${y} рік` };
+    }
+    // default: month
+    const lastDay = new Date(y, m, 0).getDate();
+    const mp = `${y}-${String(m).padStart(2, "0")}`;
+    return {
+      from: `${mp}-01`,
+      to: `${mp}-${String(lastDay).padStart(2, "0")}`,
+      label: `${UA_MON_FULL[m - 1]} ${y}`,
+    };
+  }
+
+  function shiftIsoByMode(anchorIso, mode, dir) {
+    const [y, m, d] = anchorIso.split("-").map(Number);
+    if (mode === "day") return fmtLocalDate(new Date(y, m - 1, d + dir));
+    if (mode === "week") return fmtLocalDate(new Date(y, m - 1, d + dir * 7));
+    if (mode === "year") {
+      const targetLast = new Date(y + dir, m, 0).getDate();
+      return fmtLocalDate(new Date(y + dir, m - 1, Math.min(d, targetLast)));
+    }
+    const targetLast = new Date(y, m - 1 + dir + 1, 0).getDate();
+    return fmtLocalDate(new Date(y, m - 1 + dir, Math.min(d, targetLast)));
+  }
+
+  function syncFinanceBounds() {
+    if (state.finMode !== "custom") {
+      const b = computePeriodBounds(state.finMode, state.finAnchor);
+      state.finFrom = b.from;
+      state.finTo = b.to;
+      state.finLabel = b.label;
+    } else {
+      state.finLabel = `${state.finFrom} — ${state.finTo}`;
+    }
+    const fEl = document.getElementById("finFrom");
+    const tEl = document.getElementById("finTo");
+    const lbl = document.getElementById("finPeriodLabel");
+    const nav = document.getElementById("finPeriodNav");
+    if (fEl) fEl.value = state.finFrom;
+    if (tEl) tEl.value = state.finTo;
+    if (lbl) lbl.textContent = state.finLabel;
+    if (nav) nav.style.display = state.finMode === "custom" ? "none" : "inline-flex";
+    document.querySelectorAll(".js-fin-mode").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.mode === state.finMode);
+    });
+    const finExpBtn = document.getElementById("exportFinanceCsvBtn");
+    if (finExpBtn) {
+      const mMap = { day: "День", week: "Тиждень", month: "Місяць", year: "Рік", custom: "Період" };
+      finExpBtn.textContent = `📥 Excel · ${mMap[state.finMode] || "Період"}`;
+    }
+  }
+
+  function syncScheduleExportLabel() {
+    const expBtn = document.getElementById("exportCsvBtn");
+    const custWrap = document.getElementById("schedCustomRange");
+    if (custWrap) custWrap.style.display = state.range === "custom" ? "flex" : "none";
+    if (expBtn) {
+      const rMap = { day: "День", week: "Тиждень", month: "Місяць", year: "Рік", custom: "Період", unpaid: "Місяць", all: "Місяць" };
+      expBtn.textContent = `📥 Excel · ${rMap[state.range] || "Місяць"}`;
+    }
+  }
+
+  function syncHolterBounds() {
+    if (state.holterMode !== "custom") {
+      const b = computePeriodBounds(state.holterMode, state.holterAnchor);
+      state.holterFrom = b.from;
+      state.holterTo = b.to;
+      state.holterLabel = b.label;
+    } else {
+      state.holterLabel = `${state.holterFrom} — ${state.holterTo}`;
+    }
+    const fEl = document.getElementById("holterFrom");
+    const tEl = document.getElementById("holterTo");
+    const lbl = document.getElementById("holterPeriodLabel");
+    const nav = document.getElementById("holterPeriodNav");
+    const cust = document.getElementById("holterCustomRange");
+    const cntLbl = document.getElementById("hkCountLabel");
+    if (fEl) fEl.value = state.holterFrom;
+    if (tEl) tEl.value = state.holterTo;
+    if (lbl) lbl.textContent = state.holterLabel;
+    if (nav) nav.style.display = state.holterMode === "custom" ? "none" : "inline-flex";
+    if (cust) cust.style.display = state.holterMode === "custom" ? "flex" : "none";
+    if (cntLbl) {
+      cntLbl.textContent =
+        state.holterMode === "week" ? "Холтерів за тиждень" :
+        state.holterMode === "month" ? "Холтерів за місяць" :
+        state.holterMode === "year" ? "Холтерів за рік" : "Холтерів за період";
+    }
+    document.querySelectorAll(".js-hk-mode").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.mode === state.holterMode);
+    });
+    const hkExpBtn = document.getElementById("exportHolterCsvBtn");
+    if (hkExpBtn) {
+      const mMap = { week: "Тиждень", month: "Місяць", year: "Рік", custom: "Період" };
+      hkExpBtn.textContent = `📥 Excel · ${mMap[state.holterMode] || "Період"}`;
+    }
   }
 
   async function loadFinance() {
@@ -159,7 +295,7 @@
             state.date = btn.dataset.date;
             state.range = "day";
             document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
             document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
             loadDashboard();
           });
@@ -202,7 +338,7 @@
             state.date = btn.dataset.date;
             state.range = "day";
             document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
             document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
             loadDashboard();
           });
@@ -213,45 +349,18 @@
     }
   }
 
-  function applyFinancePreset(preset) {
-    const today = todayIsoLocal();
-    const [y, m, d] = today.split("-").map(Number);
-    const fmt = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-
-    if (preset === "today") {
-      state.finFrom = today;
-      state.finTo = today;
-    } else if (preset === "yesterday") {
-      const yest = fmt(new Date(y, m - 1, d - 1));
-      state.finFrom = yest;
-      state.finTo = yest;
-    } else if (preset === "week") {
-      state.finFrom = fmt(new Date(y, m - 1, d - 6));
-      state.finTo = today;
-    } else if (preset === "this_month") {
-      state.finFrom = `${y}-${String(m).padStart(2, "0")}-01`;
-      state.finTo = today;
-    } else if (preset === "last_month") {
-      const firstPrev = new Date(y, m - 2, 1);
-      const lastPrev = new Date(y, m - 1, 0);
-      state.finFrom = fmt(firstPrev);
-      state.finTo = fmt(lastPrev);
-    } else if (preset === "year") {
-      state.finFrom = `${state.finYear}-01-01`;
-      state.finTo = `${state.finYear}-12-31`;
+  function calcExcelRowHeight(texts, widths, minH = 24) {
+    let maxLines = 1;
+    for (let i = 0; i < texts.length; i++) {
+      const s = String(texts[i] || "");
+      if (!s) continue;
+      const w = Math.max(8, (widths[i] || 14) - 2);
+      const parts = s.split(/\r?\n/);
+      let lines = 0;
+      for (const p of parts) lines += Math.max(1, Math.ceil(p.length / w));
+      if (lines > maxLines) maxLines = lines;
     }
-
-    const finYearBtn = document.getElementById("finYearBtn");
-    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
-
-    document.getElementById("finFrom").value = state.finFrom;
-    document.getElementById("finTo").value = state.finTo;
-    document.querySelectorAll(".js-fin-preset").forEach((b) => {
-      const active = b.dataset.preset === preset;
-      b.classList.toggle("btn--primary", active);
-      b.classList.toggle("btn--outline", !active);
-    });
-    loadFinance();
+    return Math.max(minH, maxLines * 17 + 8);
   }
 
   function buildBookingsSheet(sheetName, title, subtitle, rows, summaryRows) {
@@ -262,11 +371,11 @@
       "Код", "Дата", "Час", "Трив.", "ПІБ пацієнта", "Дата народження",
       "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума", "Примітка",
     ];
-    const cols = [12, 13, 8, 9, 26, 18, 18, 34, 11, 15, 14, 15, 28];
+    const cols = [13, 13, 8, 9, 34, 19, 18, 42, 11, 15, 14, 15, 34];
     const banner = X.makeBanner(title, subtitle, headers.length);
     const outRows = [
       ...banner.rows,
-      { h: 26, cells: headers.map((h) => ({ v: h, s: S.HEADER })) },
+      { h: 28, cells: headers.map((h) => ({ v: h, s: S.HEADER })) },
     ];
     const merges = [...banner.merges];
 
@@ -283,8 +392,14 @@
         ? S.OK
         : S.WARN;
 
+      const rowH = calcExcelRowHeight(
+        [b.code, b.visit_date, b.visit_time, "", b.patient_name, "", b.patient_phone, b.service_name, "", "", "", "", b.notes],
+        cols,
+        24
+      );
+
       outRows.push({
-        h: 21,
+        h: rowH,
         cells: [
           { v: b.code || "", s: tC },
           { v: b.visit_date || "", s: tC },
@@ -471,7 +586,8 @@
 
   async function loadHolter() {
     try {
-      const data = await api(`/api/admin/holter?month=${encodeURIComponent(state.holterMonth)}`);
+      const qs = new URLSearchParams({ from: state.holterFrom, to: state.holterTo });
+      const data = await api(`/api/admin/holter?${qs}`);
       state.holterData = data;
       const s = data.summary || { count: 0, clinic_total: 0, total_fee: 0, paid_fee: 0, unpaid_fee: 0 };
       document.getElementById("hkCount").textContent = s.count;
@@ -489,7 +605,7 @@
     const wrap = document.getElementById("holterList");
     const items = state.holterData?.items || [];
     if (!items.length) {
-      wrap.innerHTML = `<div class="empty-state">За ${esc(state.holterMonth)} записів на Холтер ЕКГ поки немає.<br /><span style="font-size:0.84rem;">Усі записи на послугу «Холтерівське моніторування ЕКГ» автоматично з’являються тут, або додайте вручну кнопкою вище.</span></div>`;
+      wrap.innerHTML = `<div class="empty-state">За період <strong>${esc(state.holterLabel || `${state.holterFrom} — ${state.holterTo}`)}</strong> записів на Холтер ЕКГ поки немає.<br /><span style="font-size:0.84rem;">Усі записи на послугу «Холтерівське моніторування ЕКГ» автоматично з’являються тут, або додайте вручну кнопкою вище.</span></div>`;
       return;
     }
 
@@ -577,11 +693,10 @@
     });
   }
 
-  function shiftHolterMonth(delta) {
-    const [y, m] = state.holterMonth.split("-").map(Number);
-    const dt = new Date(y, m - 1 + delta, 1);
-    state.holterMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
-    document.getElementById("holterMonthPicker").value = state.holterMonth;
+  function shiftHolterPeriod(delta) {
+    if (state.holterMode === "custom") return;
+    state.holterAnchor = shiftIsoByMode(state.holterAnchor, state.holterMode, delta);
+    syncHolterBounds();
     loadHolter();
   }
 
@@ -591,18 +706,21 @@
     const items = state.holterData?.items || [];
     const s = state.holterData?.summary || { total_fee: 0, paid_fee: 0, unpaid_fee: 0, clinic_total: 0 };
     const headers = ["Дата", "Код", "ПІБ пацієнта", "Ціна Холтера", "Сума Скакуну О. З.", "Статус виплати", "Примітка"];
+    const hCols = [14, 13, 34, 17, 20, 17, 34];
+    const periodText = `${state.holterLabel || `${state.holterFrom} — ${state.holterTo}`} (${state.holterFrom} — ${state.holterTo})`;
     const b = X.makeBanner(
-      `ВІДОМІСТЬ РОЗШИФРОВОК ХОЛТЕРІВ — СКАКУН О. З. (${state.holterMonth})`,
-      `Медичний кабінет «ЕХО ПУЛЬС» · Сформовано: ${new Date().toLocaleString("uk-UA")}`,
+      `ВІДОМІСТЬ РОЗШИФРОВОК ХОЛТЕРІВ — СКАКУН О. З.`,
+      `Період: ${periodText} · Сформовано: ${new Date().toLocaleString("uk-UA")}`,
       headers.length
     );
-    const outRows = [...b.rows, { h: 26, cells: headers.map((h) => ({ v: h, s: S.HEADER })) }];
+    const outRows = [...b.rows, { h: 28, cells: headers.map((h) => ({ v: h, s: S.HEADER })) }];
     const merges = [...b.merges];
 
     items.forEach((it, idx) => {
       const z = idx % 2 === 1;
+      const rowH = calcExcelRowHeight([it.visit_date, it.code, it.patient_name, "", "", "", it.note], hCols, 24);
       outRows.push({
-        h: 21,
+        h: rowH,
         cells: [
           { v: it.visit_date || "", s: z ? S.CENTER_Z : S.CENTER },
           { v: it.code || "", s: z ? S.CENTER_Z : S.CENTER },
@@ -632,25 +750,25 @@
       });
       merges.push(`C${r}:D${r}`, `F${r}:G${r}`);
     };
-    addSum("Всього нараховано за місяць", s.total_fee, `${items.length} Холтерів`, false);
+    addSum("Всього нараховано за період", s.total_fee, `${items.length} Холтерів`, false);
     addSum("Вже виплачено", s.paid_fee, "", false);
     addSum("ЗАЛИШИЛОСЬ ВІДДАТИ СКАКУНУ О. З.", s.unpaid_fee, "", true);
 
-    X.downloadXlsx(`ehopuls-holter-skakun-${state.holterMonth}.xlsx`, [
+    X.downloadXlsx(`ehopuls-holter-skakun-${state.holterFrom}_${state.holterTo}.xlsx`, [
       {
         name: "Холтери · Скакун",
-        cols: [14, 13, 28, 17, 20, 17, 26],
+        cols: hCols,
         rows: outRows,
         merges,
         freezeRow: 4,
         autoFilter: `A4:G${lastDataRow}`,
       },
     ]);
-    toast(`Excel-звіт по Скакуну за ${state.holterMonth} завантажено!`);
+    toast(`Excel-звіт по Скакуну за ${state.holterLabel || state.holterFrom} завантажено!`);
   }
 
   async function exportHolterYearCsv() {
-    const year = (state.holterMonth || state.date).slice(0, 4);
+    const year = (state.holterFrom || state.holterAnchor || state.date).slice(0, 4);
     try {
       const data = await api(`/api/admin/export-year?year=${encodeURIComponent(year)}`);
       const X = window.EhoXlsx;
@@ -661,7 +779,7 @@
       // Аркуш 1: Помісячно
       const h1 = ["Місяць", "Кількість Холтерів", "Нараховано Скакуну", "Виплачено", "Залишок до виплати"];
       const b1 = X.makeBanner(`РІЧНА ВІДОМІСТЬ ХОЛТЕРІВ — СКАКУН О. З. (${year})`, sub, h1.length);
-      const r1 = [...b1.rows, { h: 26, cells: h1.map((h) => ({ v: h, s: S.HEADER })) }];
+      const r1 = [...b1.rows, { h: 28, cells: h1.map((h) => ({ v: h, s: S.HEADER })) }];
 
       let yCount = 0, yTotal = 0, yPaid = 0;
       for (let m = 1; m <= 12; m++) {
@@ -675,7 +793,7 @@
         yPaid += mPaid;
         const z = m % 2 === 0;
         r1.push({
-          h: 21,
+          h: 23,
           cells: [
             { v: UA_MON_FULL[m - 1], s: z ? S.TEXT_Z : S.TEXT },
             { v: mItems.length, s: z ? S.INT_Z : S.INT },
@@ -686,7 +804,7 @@
         });
       }
       r1.push({
-        h: 25,
+        h: 26,
         cells: [
           { v: `РАЗОМ ЗА ${year}`, s: S.TOTAL_LBL },
           { v: yCount, s: S.TOTAL_INT },
@@ -698,12 +816,14 @@
 
       // Аркуш 2: Деталізація по пацієнтах
       const h2 = ["Дата", "Код", "Прізвище та ім’я пацієнта", "Ціна Холтера", "Сума Скакуну", "Статус", "Примітка"];
+      const cols2 = [14, 13, 34, 17, 17, 16, 34];
       const b2 = X.makeBanner(`ДЕТАЛІЗАЦІЯ ХОЛТЕРІВ ЗА ${year} РІК`, sub, h2.length);
-      const r2 = [...b2.rows, { h: 26, cells: h2.map((h) => ({ v: h, s: S.HEADER })) }];
+      const r2 = [...b2.rows, { h: 28, cells: h2.map((h) => ({ v: h, s: S.HEADER })) }];
       items.forEach((it, idx) => {
         const z = idx % 2 === 1;
+        const rowH = calcExcelRowHeight([it.visit_date, it.code, it.patient_name, "", "", "", it.note], cols2, 24);
         r2.push({
-          h: 21,
+          h: rowH,
           cells: [
             { v: it.visit_date || "", s: z ? S.CENTER_Z : S.CENTER },
             { v: it.code || "", s: z ? S.CENTER_Z : S.CENTER },
@@ -718,7 +838,7 @@
 
       X.downloadXlsx(`ehopuls-holter-skakun-${year}.xlsx`, [
         { name: `Помісячно (${year})`, cols: [18, 20, 22, 18, 22], rows: r1, merges: b1.merges, freezeRow: 4 },
-        { name: "По пацієнтах", cols: [14, 13, 28, 17, 17, 16, 26], rows: r2, merges: b2.merges, freezeRow: 4, autoFilter: `A4:G${Math.max(4, r2.length)}` },
+        { name: "По пацієнтах", cols: cols2, rows: r2, merges: b2.merges, freezeRow: 4, autoFilter: `A4:G${Math.max(4, r2.length)}` },
       ]);
       toast(`Річний Excel-звіт по Скакуну за ${year} завантажено!`);
     } catch (ex) {
@@ -891,7 +1011,12 @@
 
   async function loadDashboard() {
     state.lastRefreshAt = Date.now();
+    syncScheduleExportLabel();
     const qs = new URLSearchParams({ date: state.date, range: state.range });
+    if (state.range === "custom") {
+      qs.set("from", state.schedFrom);
+      qs.set("to", state.schedTo);
+    }
     if (state.searchQuery) qs.set("q", state.searchQuery);
     const data = await api(`/api/admin/dashboard?${qs}`);
     state.dashboard = data;
@@ -962,6 +1087,7 @@
 
   function renderVisualCalendar() {
     const calDays = state.dashboard?.calendar_days || state.dashboard?.calendar_14 || [];
+    const calMonths = state.dashboard?.calendar_months || [];
     const calMode = state.dashboard?.calendar_mode || "days14";
     const todayStr = state.dashboard?.today_str || todayIsoLocal();
     const strip = document.getElementById("adminCalStrip");
@@ -970,7 +1096,9 @@
     const navInline = document.getElementById("calNavInline");
 
     if (titleEl) {
-      if (calMode === "week5" || calMode === "week7") {
+      if (calMode === "year") {
+        titleEl.textContent = `Календар на ${state.date.slice(0, 4)} рік — оберіть місяць`;
+      } else if (calMode === "week5" || calMode === "week7") {
         const first = calDays[0]?.date || state.date;
         const last = calDays[calDays.length - 1]?.date || state.date;
         const fmtShort = (iso) => `${Number(iso.slice(8, 10))} ${UA_MON[Number(iso.slice(5, 7)) - 1]}`;
@@ -984,10 +1112,58 @@
     }
 
     if (wdHead) wdHead.style.display = calMode === "month" ? "grid" : "none";
-    if (navInline) navInline.style.display = (calMode === "week5" || calMode === "week7" || calMode === "month") ? "inline-flex" : "none";
+    if (navInline) navInline.style.display = (calMode === "week5" || calMode === "week7" || calMode === "month" || calMode === "year") ? "inline-flex" : "none";
 
-    if (strip && calDays.length) {
+    if (strip && calMode === "year" && calMonths.length) {
       strip.classList.remove("cal-strip--week5", "cal-strip--month");
+      strip.classList.add("cal-strip--year");
+      strip.innerHTML = calMonths
+        .map((m) => {
+          let statusCls = "";
+          let tag = `<span class="cal-day-tag cal-day-tag--free">вільно</span>`;
+          if (m.day_status === "unclosed") {
+            statusCls = "is-unclosed";
+            tag = `<span class="cal-day-tag cal-day-tag--unclosed">! ${m.unclosed_count} не закр.</span>`;
+          } else if (m.day_status === "done") {
+            statusCls = "is-done";
+            tag = `<span class="cal-day-tag cal-day-tag--done">✓ ${m.count} вик.</span>`;
+          } else if (m.day_status === "upcoming") {
+            statusCls = "has-upcoming";
+            tag = `<span class="cal-day-tag cal-day-tag--upcoming">${m.count} зап.</span>`;
+          } else if (m.day_status === "past_empty") {
+            statusCls = "is-past-empty";
+            tag = `<span class="cal-day-tag cal-day-tag--past">—</span>`;
+          }
+          const cls = [
+            "cal-day",
+            m.is_selected ? "is-selected" : "",
+            m.is_current ? "is-today" : "",
+            statusCls,
+          ].filter(Boolean).join(" ");
+          return `
+            <button type="button" class="${cls}" data-cal-month="${m.month}" title="Відкрити ${UA_MON_FULL[m.m - 1]} ${m.year}">
+              ${m.is_current ? `<span class="cal-today-dot">поточний</span>` : ""}
+              <span class="cal-month-name">${UA_MON_FULL[m.m - 1]}</span>
+              ${tag}
+            </button>
+          `;
+        })
+        .join("");
+
+      strip.querySelectorAll("[data-cal-month]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mp = btn.dataset.calMonth;
+          state.date = mp === todayStr.slice(0, 7) ? todayStr : `${mp}-01`;
+          state.range = "month";
+          document.getElementById("datePicker").value = state.date;
+          document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => {
+            b.classList.toggle("is-active", b.dataset.range === "month");
+          });
+          loadDashboard();
+        });
+      });
+    } else if (strip && calDays.length) {
+      strip.classList.remove("cal-strip--week5", "cal-strip--month", "cal-strip--year");
       if (calMode === "week5") strip.classList.add("cal-strip--week5");
       else if (calMode === "month") strip.classList.add("cal-strip--month");
 
@@ -1155,7 +1331,7 @@
             state.date = btn.dataset.date;
             state.range = "day";
             document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
             document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
             loadDashboard();
           });
@@ -1297,7 +1473,7 @@
             state.date = btn.dataset.date;
             state.range = "day";
             document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
             document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
             loadDashboard();
           });
@@ -1698,15 +1874,41 @@
   }
 
   async function exportMonthCsv() {
-    const month = state.date.slice(0, 7);
+    if (state.range === "year") {
+      return exportClinicYearCsv();
+    }
+    let fromDate, toDate, periodTitle, fileTag;
+    if (state.range === "day") {
+      fromDate = state.date;
+      toDate = state.date;
+      periodTitle = `день ${state.date}`;
+      fileTag = state.date;
+    } else if (state.range === "week") {
+      const wb = computePeriodBounds("week", state.date);
+      fromDate = wb.from;
+      toDate = wb.to;
+      periodTitle = `тиждень ${wb.label}`;
+      fileTag = `tyzhden-${wb.from}_${wb.to}`;
+    } else if (state.range === "custom") {
+      fromDate = state.schedFrom;
+      toDate = state.schedTo;
+      periodTitle = `період ${fromDate} — ${toDate}`;
+      fileTag = `${fromDate}_${toDate}`;
+    } else {
+      const mb = computePeriodBounds("month", state.date);
+      fromDate = mb.from;
+      toDate = mb.to;
+      periodTitle = mb.label;
+      fileTag = state.date.slice(0, 7);
+    }
+
     try {
-      const data = await api(`/api/admin/export?month=${encodeURIComponent(month)}`);
+      const qs = new URLSearchParams({ from: fromDate, to: toDate });
+      const data = await api(`/api/admin/export?${qs}`);
       const X = window.EhoXlsx;
       const S = X.S;
       const rows = data.bookings || [];
-      const mIdx = Number(month.slice(5, 7)) - 1;
-      const monthTitle = `${UA_MON_FULL[mIdx] || month} ${month.slice(0, 4)}`;
-      const sub = `Медичний кабінет «ЕХО ПУЛЬС» · Місяць: ${monthTitle} · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
+      const sub = `Медичний кабінет «ЕХО ПУЛЬС» · ${periodTitle} (${fromDate} — ${toDate}) · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
 
       let totalCash = 0, totalCard = 0, totalUnpaid = 0, activeCount = 0;
       const svcMap = {};
@@ -1730,10 +1932,10 @@
       const gross = totalCash + totalCard;
       const net = gross - skakunTotal;
 
-      // Аркуш 1: Усі записи за місяць
+      // Аркуш 1: Усі записи за обраний період
       const shBookings = buildBookingsSheet(
-        `Записи (${month})`,
-        `ЕХО ПУЛЬС — ЗВІТ ЗА ${monthTitle.toUpperCase()}`,
+        `Записи`,
+        `ЕХО ПУЛЬС — ЗВІТ (${periodTitle.toUpperCase()})`,
         sub,
         rows,
         [
@@ -1746,28 +1948,28 @@
       );
 
       // Аркуш 2: Зведення та послуги
-      const b2 = X.makeBanner(`ЕХО ПУЛЬС — ПІДСУМОК ЗА ${monthTitle.toUpperCase()}`, sub, 4);
+      const b2 = X.makeBanner(`ЕХО ПУЛЬС — ПІДСУМОК (${periodTitle.toUpperCase()})`, sub, 4);
       const sh2Rows = [
         ...b2.rows,
-        { h: 26, cells: ["Показник", "Сума / К-сть", "Деталі", ""].map((v) => ({ v, s: S.HEADER })) },
-        { h: 22, cells: [{ v: "Активних візитів", s: S.TEXT }, { v: activeCount, s: S.INT }, { v: `Усього рядків у реєстрі: ${rows.length}`, s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 22, cells: [{ v: "Готівка", s: S.TEXT_Z }, { v: totalCash, s: S.MONEY_Z }, { v: "Оплата готівкою", s: S.TEXT_Z }, { v: "", s: S.TEXT_Z }] },
-        { h: 22, cells: [{ v: "Карта / термінал", s: S.TEXT }, { v: totalCard, s: S.MONEY }, { v: "Безготівкова оплата", s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 24, cells: [{ v: "РАЗОМ КАСА (ОПЛАЧЕНО)", s: S.TOTAL_LBL }, { v: gross, s: S.TOTAL_MONEY }, { v: totalUnpaid ? `Очікується (не закрито): ${totalUnpaid} грн` : "Боргів немає", s: S.TOTAL_LBL }, { v: "", s: S.TOTAL_LBL }] },
-        { h: 22, cells: [{ v: "Розшифровка Холтерів (Скакун О. З.)", s: S.TEXT }, { v: skakunTotal, s: S.MONEY_DANGER }, { v: "Нарахування за місяць", s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 25, cells: [{ v: "ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ", s: S.NET_LBL }, { v: net, s: S.NET_MONEY }, { v: "Каса мінус Холтери Скакуна", s: S.NET_LBL }, { v: "", s: S.NET_LBL }] },
+        { h: 28, cells: ["Показник", "Сума / К-сть", "Деталі", ""].map((v) => ({ v, s: S.HEADER })) },
+        { h: 23, cells: [{ v: "Активних візитів", s: S.TEXT }, { v: activeCount, s: S.INT }, { v: `Усього рядків у реєстрі: ${rows.length}`, s: S.TEXT }, { v: "", s: S.TEXT }] },
+        { h: 23, cells: [{ v: "Готівка", s: S.TEXT_Z }, { v: totalCash, s: S.MONEY_Z }, { v: "Оплата готівкою", s: S.TEXT_Z }, { v: "", s: S.TEXT_Z }] },
+        { h: 23, cells: [{ v: "Карта / термінал", s: S.TEXT }, { v: totalCard, s: S.MONEY }, { v: "Безготівкова оплата", s: S.TEXT }, { v: "", s: S.TEXT }] },
+        { h: 25, cells: [{ v: "РАЗОМ КАСА (ОПЛАЧЕНО)", s: S.TOTAL_LBL }, { v: gross, s: S.TOTAL_MONEY }, { v: totalUnpaid ? `Очікується (не закрито): ${totalUnpaid} грн` : "Боргів немає", s: S.TOTAL_LBL }, { v: "", s: S.TOTAL_LBL }] },
+        { h: 23, cells: [{ v: "Розшифровка Холтерів (Скакун О. З.)", s: S.TEXT }, { v: skakunTotal, s: S.MONEY_DANGER }, { v: "Нарахування за період", s: S.TEXT }, { v: "", s: S.TEXT }] },
+        { h: 26, cells: [{ v: "ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ", s: S.NET_LBL }, { v: net, s: S.NET_MONEY }, { v: "Каса мінус Холтери Скакуна", s: S.NET_LBL }, { v: "", s: S.NET_LBL }] },
         { h: 12, cells: [] },
       ];
       const sh2Merges = [...b2.merges, "C4:D4", "C5:D5", "C6:D6", "C7:D7", "C8:D8", "C9:D9", "C10:D10"];
       const svcHdrRow = sh2Rows.length + 1;
-      sh2Rows.push({ h: 24, cells: [{ v: "ПО ПОСЛУГАХ ЗА МІСЯЦЬ", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }] });
+      sh2Rows.push({ h: 24, cells: [{ v: "ПО ПОСЛУГАХ ЗА ПЕРІОД", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }] });
       sh2Merges.push(`A${svcHdrRow}:D${svcHdrRow}`);
-      sh2Rows.push({ h: 26, cells: ["Послуга", "Кількість", "Оплачено", "Не закрито"].map((v) => ({ v, s: S.HEADER })) });
+      sh2Rows.push({ h: 28, cells: ["Послуга", "Кількість", "Оплачено", "Не закрито"].map((v) => ({ v, s: S.HEADER })) });
       const svcList = Object.values(svcMap).sort((a, b) => b.paid - a.paid || b.count - a.count);
       svcList.forEach((sv, idx) => {
         const z = idx % 2 === 1;
         sh2Rows.push({
-          h: 21,
+          h: calcExcelRowHeight([sv.name], [44], 23),
           cells: [
             { v: sv.name, s: z ? S.TEXT_Z : S.TEXT },
             { v: sv.count, s: z ? S.INT_Z : S.INT },
@@ -1777,7 +1979,7 @@
         });
       });
       sh2Rows.push({
-        h: 24,
+        h: 25,
         cells: [
           { v: "РАЗОМ", s: S.TOTAL_LBL },
           { v: activeCount, s: S.TOTAL_INT },
@@ -1786,11 +1988,11 @@
         ],
       });
 
-      X.downloadXlsx(`ehopuls-zvit-${month}.xlsx`, [
+      X.downloadXlsx(`ehopuls-zvit-${fileTag}.xlsx`, [
         shBookings,
-        { name: "Зведення та каса", cols: [40, 18, 22, 18], rows: sh2Rows, merges: sh2Merges, freezeRow: 4 },
+        { name: "Зведення та каса", cols: [44, 18, 24, 18], rows: sh2Rows, merges: sh2Merges, freezeRow: 4 },
       ]);
-      toast(`Excel-звіт за ${monthTitle} завантажено!`);
+      toast(`Excel-звіт (${periodTitle}) завантажено!`);
     } catch (ex) {
       toast("Помилка експорту: " + ex.message);
     }
@@ -1872,8 +2074,18 @@
     loadDashboard();
   }
 
+  function shiftYearBy(delta) {
+    const [y, m, d] = state.date.split("-").map(Number);
+    const targetLast = new Date(y + delta, m, 0).getDate();
+    const dt = new Date(y + delta, m - 1, Math.min(d, targetLast));
+    state.date = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    document.getElementById("datePicker").value = state.date;
+    loadDashboard();
+  }
+
   function shiftActivePeriod(dir) {
-    if (state.range === "month") shiftMonthBy(dir);
+    if (state.range === "year") shiftYearBy(dir);
+    else if (state.range === "month") shiftMonthBy(dir);
     else if (state.range === "week") shiftDate(dir * 7);
     else shiftDate(dir);
   }
@@ -1988,13 +2200,22 @@
       }
     });
 
-    document.querySelectorAll(".seg-btn").forEach((btn) => {
+    document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("is-active"));
+        document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.remove("is-active"));
         btn.classList.add("is-active");
         state.range = btn.dataset.range;
+        syncScheduleExportLabel();
         loadDashboard();
       });
+    });
+
+    document.getElementById("schedApplyRangeBtn")?.addEventListener("click", () => {
+      state.schedFrom = document.getElementById("schedFrom")?.value || state.schedFrom;
+      state.schedTo = document.getElementById("schedTo")?.value || state.schedTo;
+      state.range = "custom";
+      syncScheduleExportLabel();
+      loadDashboard();
     });
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -2010,52 +2231,71 @@
       });
     });
 
-    document.querySelectorAll(".js-fin-preset").forEach((btn) => {
+    document.querySelectorAll(".js-fin-mode").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (btn.dataset.preset === "year") {
-          // Залишає поточний обраний state.finYear (при першому відкритті це поточний рік)
-        } else {
-          state.finYear = new Date().getFullYear();
-        }
-        applyFinancePreset(btn.dataset.preset);
+        state.finMode = btn.dataset.mode;
+        syncFinanceBounds();
+        if (state.finMode !== "custom") loadFinance();
       });
     });
-    document.getElementById("finPrevYearBtn")?.addEventListener("click", () => {
-      state.finYear -= 1;
-      applyFinancePreset("year");
+    document.getElementById("finPrevBtn")?.addEventListener("click", () => {
+      if (state.finMode === "custom") return;
+      state.finAnchor = shiftIsoByMode(state.finAnchor, state.finMode, -1);
+      syncFinanceBounds();
+      loadFinance();
     });
-    document.getElementById("finNextYearBtn")?.addEventListener("click", () => {
-      state.finYear += 1;
-      applyFinancePreset("year");
+    document.getElementById("finNextBtn")?.addEventListener("click", () => {
+      if (state.finMode === "custom") return;
+      state.finAnchor = shiftIsoByMode(state.finAnchor, state.finMode, 1);
+      syncFinanceBounds();
+      loadFinance();
+    });
+    document.getElementById("finTodayBtn")?.addEventListener("click", () => {
+      state.finAnchor = todayIsoLocal();
+      if (state.finMode === "custom") state.finMode = "month";
+      syncFinanceBounds();
+      loadFinance();
     });
     document.getElementById("finApplyBtn")?.addEventListener("click", () => {
       state.finFrom = document.getElementById("finFrom").value || state.finFrom;
       state.finTo = document.getElementById("finTo").value || state.finTo;
-      document.querySelectorAll(".js-fin-preset").forEach((b) => {
-        b.classList.remove("btn--primary");
-        b.classList.add("btn--outline");
-      });
+      state.finMode = "custom";
+      syncFinanceBounds();
       loadFinance();
     });
     document.getElementById("exportFinanceCsvBtn")?.addEventListener("click", exportFinanceCsv);
 
-    document.getElementById("prevHolterMonthBtn").addEventListener("click", () => shiftHolterMonth(-1));
-    document.getElementById("nextHolterMonthBtn").addEventListener("click", () => shiftHolterMonth(1));
-    document.getElementById("holterMonthPicker").addEventListener("change", (e) => {
-      if (e.target.value) {
-        state.holterMonth = e.target.value;
-        loadHolter();
-      }
+    document.querySelectorAll(".js-hk-mode").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.holterMode = btn.dataset.mode;
+        syncHolterBounds();
+        if (state.holterMode !== "custom") loadHolter();
+      });
+    });
+    document.getElementById("prevHolterMonthBtn")?.addEventListener("click", () => shiftHolterPeriod(-1));
+    document.getElementById("nextHolterMonthBtn")?.addEventListener("click", () => shiftHolterPeriod(1));
+    document.getElementById("holterTodayBtn")?.addEventListener("click", () => {
+      state.holterAnchor = todayIsoLocal();
+      if (state.holterMode === "custom") state.holterMode = "month";
+      syncHolterBounds();
+      loadHolter();
+    });
+    document.getElementById("holterApplyBtn")?.addEventListener("click", () => {
+      state.holterFrom = document.getElementById("holterFrom").value || state.holterFrom;
+      state.holterTo = document.getElementById("holterTo").value || state.holterTo;
+      state.holterMode = "custom";
+      syncHolterBounds();
+      loadHolter();
     });
     document.getElementById("exportHolterCsvBtn").addEventListener("click", exportHolterCsv);
     document.getElementById("exportHolterYearCsvBtn").addEventListener("click", exportHolterYearCsv);
     document.getElementById("markMonthHolterPaidBtn").addEventListener("click", async () => {
-      if (!confirm(`Позначити всі розшифровки за ${state.holterMonth} (де вказано суму) як виплачені Скакуну О. З.?`)) return;
+      if (!confirm(`Позначити всі розшифровки за ${state.holterLabel || `${state.holterFrom} — ${state.holterTo}`} (де вказано суму) як виплачені Скакуну О. З.?`)) return;
       await api("/api/admin/holter", {
         method: "POST",
-        body: JSON.stringify({ action: "mark_month_paid", month: state.holterMonth }),
+        body: JSON.stringify({ action: "mark_period_paid", from: state.holterFrom, to: state.holterTo }),
       });
-      toast("Усі розшифровки за місяць позначено виплаченими!");
+      toast("Усі розшифровки за період позначено виплаченими!");
       loadHolter();
     });
 
@@ -2090,8 +2330,8 @@
           }),
         });
         closeHolterModal();
-        state.holterMonth = dtVal.slice(0, 7);
-        document.getElementById("holterMonthPicker").value = state.holterMonth;
+        state.holterAnchor = dtVal;
+        syncHolterBounds();
         toast("Розшифровку додано в облік!");
         loadHolter();
       } catch (ex) {

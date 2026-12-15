@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216e" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216g" />
 </head>
 <body>
 
@@ -111,12 +111,20 @@
               <button type="button" class="seg-btn is-active" data-range="day">День</button>
               <button type="button" class="seg-btn" data-range="week">Тиждень</button>
               <button type="button" class="seg-btn" data-range="month">Місяць</button>
+              <button type="button" class="seg-btn" data-range="year">Рік</button>
+              <button type="button" class="seg-btn" data-range="custom">Період</button>
               <button type="button" class="seg-btn" data-range="unpaid" id="unpaidFilterBtn">Не закриті</button>
               <button type="button" class="seg-btn" data-range="all">Усі</button>
             </div>
+            <div class="toolbar-group" id="schedCustomRange" style="display:none;">
+              <input type="date" id="schedFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <span style="color:var(--ink-muted);">—</span>
+              <input type="date" id="schedTo" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <button type="button" class="btn btn--outline btn--sm" id="schedApplyRangeBtn">Показати</button>
+            </div>
             <button type="button" class="btn btn--outline btn--sm" id="openUnplannedBtn" title="Запис у вихідний день, неробочу годину або заднім числом">⚡ Позаплановий</button>
             <button type="button" class="btn btn--outline btn--sm" id="sendTomorrowRemindersBtn" title="Надіслати в Telegram список пацієнтів на обрану в календарі дату">🔔 Список дня в TG</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportCsvBtn" title="Завантажити звіт за обраний місяць в Excel">📥 Місяць</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportCsvBtn" title="Завантажити звіт в Excel за обраний день, тиждень, місяць або період">📥 Excel · Місяць</button>
             <button type="button" class="btn btn--outline btn--sm" id="exportYearCsvBtn" title="Помісячний річний звіт каси та всіх візитів у Excel">📊 Рік</button>
           </div>
         </div>
@@ -156,16 +164,19 @@
       <!-- TAB 1.2: On-Screen Finance & Period Accounting -->
       <section id="tab-finance" style="display:none;">
         <div class="toolbar">
-          <div class="fin-presets">
-            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="today">Сьогодні</button>
-            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="yesterday">Вчора</button>
-            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="week">Останні 7 днів</button>
-            <button type="button" class="btn btn--primary btn--sm js-fin-preset" data-preset="this_month">Цей місяць</button>
-            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="last_month">Минулий місяць</button>
-            <div class="fin-year-nav" title="Обрати рік (← попередній / наступний →)">
-              <button type="button" class="btn btn--outline btn--sm" id="finPrevYearBtn" style="padding:6px 9px;">←</button>
-              <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="year" id="finYearBtn">Цей рік</button>
-              <button type="button" class="btn btn--outline btn--sm" id="finNextYearBtn" style="padding:6px 9px;">→</button>
+          <div class="toolbar-group">
+            <div class="seg-group" id="finModeGroup">
+              <button type="button" class="seg-btn js-fin-mode" data-mode="day">День</button>
+              <button type="button" class="seg-btn js-fin-mode" data-mode="week">Тиждень</button>
+              <button type="button" class="seg-btn js-fin-mode is-active" data-mode="month">Місяць</button>
+              <button type="button" class="seg-btn js-fin-mode" data-mode="year">Рік</button>
+              <button type="button" class="seg-btn js-fin-mode" data-mode="custom">Період</button>
+            </div>
+            <div class="period-nav" id="finPeriodNav">
+              <button type="button" class="btn btn--outline btn--sm" id="finPrevBtn" title="Попередній">←</button>
+              <span class="period-nav-label tabular" id="finPeriodLabel">Грудень 2026</span>
+              <button type="button" class="btn btn--outline btn--sm" id="finNextBtn" title="Наступний">→</button>
+              <button type="button" class="btn btn--outline btn--sm" id="finTodayBtn" title="Повернутись до поточного">Сьогодні</button>
             </div>
           </div>
           <div class="toolbar-group">
@@ -173,7 +184,7 @@
             <span style="color:var(--ink-muted);">—</span>
             <input type="date" id="finTo" class="input tabular" style="width:auto;padding:7px 10px;" />
             <button type="button" class="btn btn--outline btn--sm" id="finApplyBtn">Показати</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportFinanceCsvBtn">📥 Скачати період (Excel)</button>
+            <button type="button" class="btn btn--primary btn--sm" id="exportFinanceCsvBtn">📥 Excel за період</button>
           </div>
         </div>
 
@@ -217,28 +228,43 @@
       <section id="tab-holter" style="display:none;">
         <div class="toolbar">
           <div class="toolbar-group">
-            <button type="button" class="btn btn--outline btn--sm" id="prevHolterMonthBtn">←</button>
-            <input type="month" id="holterMonthPicker" class="input tabular" style="width:auto;padding:7px 12px;" />
-            <button type="button" class="btn btn--outline btn--sm" id="nextHolterMonthBtn">→</button>
+            <div class="seg-group" id="holterModeGroup">
+              <button type="button" class="seg-btn js-hk-mode" data-mode="week">Тиждень</button>
+              <button type="button" class="seg-btn js-hk-mode is-active" data-mode="month">Місяць</button>
+              <button type="button" class="seg-btn js-hk-mode" data-mode="year">Рік</button>
+              <button type="button" class="seg-btn js-hk-mode" data-mode="custom">Період</button>
+            </div>
+            <div class="period-nav" id="holterPeriodNav">
+              <button type="button" class="btn btn--outline btn--sm" id="prevHolterMonthBtn" title="Попередній">←</button>
+              <span class="period-nav-label tabular" id="holterPeriodLabel">Грудень 2026</span>
+              <button type="button" class="btn btn--outline btn--sm" id="nextHolterMonthBtn" title="Наступний">→</button>
+              <button type="button" class="btn btn--outline btn--sm" id="holterTodayBtn" title="Поточний період">Сьогодні</button>
+            </div>
+            <div class="toolbar-group" id="holterCustomRange" style="display:none;">
+              <input type="date" id="holterFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <span style="color:var(--ink-muted);">—</span>
+              <input type="date" id="holterTo" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <button type="button" class="btn btn--outline btn--sm" id="holterApplyBtn">Показати</button>
+            </div>
           </div>
           <div class="toolbar-group">
             <button type="button" class="btn btn--primary btn--sm" id="openManualHolterBtn">+ Додати розшифровку</button>
             <button type="button" class="btn btn--outline btn--sm" id="markMonthHolterPaidBtn">✓ Позначити все виплаченим</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportHolterCsvBtn">📥 Місяць (Excel)</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportHolterYearCsvBtn">📊 Рік (Скакун)</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportHolterCsvBtn">📥 Excel за період</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportHolterYearCsvBtn">📊 Рік (помісячно)</button>
           </div>
         </div>
 
         <div class="kpi-grid" style="margin-bottom:18px;">
           <div class="kpi-card">
-            <div class="kpi-label">Холтерів за місяць</div>
+            <div class="kpi-label" id="hkCountLabel">Холтерів за місяць</div>
             <div class="kpi-val tabular" id="hkCount">0</div>
             <div class="kpi-sub">Скакун Олексій Зеновійович</div>
           </div>
           <div class="kpi-card" style="border-color:rgba(156,43,60,0.4);background:rgba(156,43,60,0.03);">
             <div class="kpi-label" style="color:var(--pulse);">До виплати Скакуну</div>
             <div class="kpi-val tabular" id="hkUnpaid" style="color:var(--pulse);">0 ₴</div>
-            <div class="kpi-sub">Залишилось віддати за місяць</div>
+            <div class="kpi-sub">Залишилось віддати за період</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Вже виплачено</div>
@@ -696,7 +722,7 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216e"></script>
-  <script src="/static/js/admin.js?v=20261216e"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216g"></script>
+  <script src="/static/js/admin.js?v=20261216g"></script>
 </body>
 </html>
