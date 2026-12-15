@@ -1,0 +1,11 @@
+name: EhoPuls Telegram Reminders
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run reminders check
+        run: curl -fsS "https://ehopuls-web.vercel.app/api/cron-reminders"
