@@ -11,8 +11,9 @@ const TOKEN_SECRET =
   process.env.TOKEN_SECRET ||
   crypto.createHash("sha256").update((process.env.ADMIN_PASSWORD || "") + "::" + SUPABASE_KEY).digest("hex");
 
-const LOGIN_MAX_FAILS = 5;
-const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 хвилин
+const LOGIN_FREE_ATTEMPTS = 3; // 3 спроби, далі прогресивне блокування: 1 хв → 5 хв → 15 хв → 30 хв → 60 хв (макс.)
+const LOGIN_LOCK_STEPS_MIN = [1, 5, 15, 30, 60];
+const LOGIN_RESET_MS = 3 * 60 * 60 * 1000; // скидання лічильника після 3 год спокою
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 днів (не викидає з адмінки цілий день/тиждень)
 
 const DEFAULT_CLINIC = {
@@ -648,17 +649,29 @@ async function handleWebRequest(req) {
       return json({ ok: true, id: created[0].id }, 201);
     }
 
-    // ─── ADMIN AUTH (with DB brute-force protection) ───
+    // ─── ADMIN AUTH (with DB progressive brute-force protection: 3 спроби → 1 → 5 → 15 → 30 → 60 хв) ───
     if (method === "POST" && path === "/api/admin/login") {
       const ip = (req.headers.get("x-nf-client-connection-ip") || req.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
       const attRows = await sb(`login_attempts?ip=eq.${encodeURIComponent(ip)}`).catch(() => []);
       const att = attRows?.[0];
       const now = Date.now();
       let fails = 0;
-      if (att && now - new Date(att.window_start).getTime() < LOGIN_WINDOW_MS) {
-        fails = att.fails;
-        if (fails >= LOGIN_MAX_FAILS) {
-          return json({ error: "Забагато невдалих спроб. Спробуйте через 15 хвилин." }, 429);
+
+      if (att && att.window_start) {
+        const lastFailMs = new Date(att.window_start).getTime();
+        if (Number.isFinite(lastFailMs) && now - lastFailMs < LOGIN_RESET_MS) {
+          fails = Number(att.fails || 0);
+          if (fails >= LOGIN_FREE_ATTEMPTS) {
+            const stepIdx = Math.min(fails - LOGIN_FREE_ATTEMPTS, LOGIN_LOCK_STEPS_MIN.length - 1);
+            const lockMs = LOGIN_LOCK_STEPS_MIN[stepIdx] * 60 * 1000;
+            const remainMs = (lastFailMs + lockMs) - now;
+            if (remainMs > 0) {
+              const remainText = remainMs < 60000
+                ? `${Math.ceil(remainMs / 1000)} сек.`
+                : `${Math.ceil(remainMs / 60000)} хв.`;
+              return json({ error: `Забагато невдалих спроб. Спробуйте через ${remainText}` }, 429);
+            }
+          }
         }
       }
 
@@ -671,9 +684,16 @@ async function handleWebRequest(req) {
         await sb("login_attempts?on_conflict=ip", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates" },
-          body: JSON.stringify([{ ip, fails: nextFails, window_start: fails === 0 ? new Date().toISOString() : att.window_start }]),
+          body: JSON.stringify([{ ip, fails: nextFails, window_start: new Date(now).toISOString() }]),
         }).catch(() => {});
-        return json({ error: `Невірний пароль (залишилось спроб: ${Math.max(0, LOGIN_MAX_FAILS - nextFails)})` }, 401);
+
+        if (nextFails >= LOGIN_FREE_ATTEMPTS) {
+          const stepIdx = Math.min(nextFails - LOGIN_FREE_ATTEMPTS, LOGIN_LOCK_STEPS_MIN.length - 1);
+          const lockMin = LOGIN_LOCK_STEPS_MIN[stepIdx];
+          return json({ error: `Невірний пароль. Вхід тимчасово обмежено на ${lockMin} хв.` }, 429);
+        }
+        const left = LOGIN_FREE_ATTEMPTS - nextFails;
+        return json({ error: `Невірний пароль (залишилось спроб: ${left})` }, 401);
       }
 
       await sb(`login_attempts?ip=eq.${encodeURIComponent(ip)}`, { method: "DELETE" }).catch(() => {});

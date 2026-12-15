@@ -246,8 +246,6 @@
 
     document.getElementById("finFrom").value = state.finFrom;
     document.getElementById("finTo").value = state.finTo;
-    const finYearBtn = document.getElementById("finYearBtn");
-    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
     document.querySelectorAll(".js-fin-preset").forEach((b) => {
       const active = b.dataset.preset === preset;
       b.classList.toggle("btn--primary", active);
