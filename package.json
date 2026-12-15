@@ -1,0 +1,11 @@
+{
+  "name": "ehopuls",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "echo Static build ready"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,1755 @@
+/* ==========================================================================
+   ЕХО ПУЛЬС — Admin Panel Logic
+   ========================================================================== */
+
+(function () {
+  const state = {
+    token: localStorage.getItem("ehopuls_admin_token") || sessionStorage.getItem("ehopuls_admin_token") || "",
+    catalog: null,
+    date: new Date().toISOString().slice(0, 10),
+    holterMonth: new Date().toISOString().slice(0, 7),
+    holterData: null,
+    finFrom: new Date().toISOString().slice(0, 7) + "-01",
+    finTo: new Date().toISOString().slice(0, 10),
+    finData: null,
+    range: "day",
+    searchQuery: "",
+    activeTab: "schedule",
+    dashboard: null,
+    rescheduleTarget: null,
+  };
+
+  const UA_WD = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  const UA_MON = ["січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"];
+
+  const STATUS_LABELS = {
+    new: "Новий",
+    confirmed: "Підтверджено",
+    completed: "Виконано",
+    cancelled: "Скасовано",
+    no_show: "Не прийшов",
+  };
+
+  function fmtMoney(n) {
+    return Number(n || 0).toLocaleString("uk-UA") + " ₴";
+  }
+
+  function fmtDob(dobIso, age) {
+    if (!dobIso || !/^\d{4}-\d{2}-\d{2}$/.test(dobIso)) return "";
+    const [y, m, d] = dobIso.split("-");
+    return `${d}.${m}.${y}${age !== null && age !== undefined ? ` · ${age} р.` : ""}`;
+  }
+
+  function esc(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("is-visible");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("is-visible"), 3000);
+  }
+
+  async function api(url, opts = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+    if (state.token) headers["X-Admin-Token"] = state.token;
+    const res = await fetch(url, { ...opts, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && url !== "/api/admin/login") {
+      logout();
+      throw new Error("Сесія завершилась");
+    }
+    if (!res.ok) throw new Error(data.error || "Помилка запиту");
+    return data;
+  }
+
+  function logout() {
+    state.token = "";
+    localStorage.removeItem("ehopuls_admin_token");
+    sessionStorage.removeItem("ehopuls_admin_token");
+    document.getElementById("appView").style.display = "none";
+    document.getElementById("loginView").style.display = "flex";
+  }
+
+  async function enterApp() {
+    document.getElementById("loginView").style.display = "none";
+    document.getElementById("appView").style.display = "block";
+    document.getElementById("datePicker").value = state.date;
+    document.getElementById("blockDate").value = state.date;
+    document.getElementById("holterMonthPicker").value = state.holterMonth;
+    document.getElementById("finFrom").value = state.finFrom;
+    document.getElementById("finTo").value = state.finTo;
+
+    if (!state.catalog) {
+      state.catalog = await fetch("/api/catalog").then((r) => r.json());
+      populateModalCatalog();
+      populateContentEditor();
+    }
+    await loadDashboard();
+    await loadHolter();
+    await loadFinance();
+    await loadSettings();
+  }
+
+  async function loadFinance() {
+    try {
+      const qs = new URLSearchParams({ from: state.finFrom, to: state.finTo });
+      const data = await api(`/api/admin/finance?${qs}`);
+      state.finData = data;
+      const s = data.summary || {};
+      document.getElementById("finPaid").textContent = fmtMoney(s.paid_total);
+      document.getElementById("finSplit").textContent = `Готівка: ${fmtMoney(s.cash)} · Карта: ${fmtMoney(s.card)}`;
+      document.getElementById("finUnpaid").textContent = `Очікується (неопл.): ${fmtMoney(s.unpaid_expected)}`;
+      document.getElementById("finSkakun").textContent = fmtMoney(s.skakun_total);
+      document.getElementById("finSkakunSplit").textContent = `Холтерів: ${s.holter_count || 0} · До виплати: ${fmtMoney(s.skakun_unpaid)}`;
+      document.getElementById("finNet").textContent = fmtMoney(s.net_total);
+      document.getElementById("finCount").textContent = s.count || 0;
+      document.getElementById("finSource").textContent = `Сайт: ${s.website_count || 0} · Дзвінки: ${s.phone_count || 0}`;
+
+      const byDateWrap = document.getElementById("finByDateWrap");
+      const days = data.by_date || [];
+      if (!days.length) {
+        byDateWrap.innerHTML = `<p style="font-size:0.84rem;color:var(--ink-muted);">За обраний період записів немає.</p>`;
+      } else {
+        byDateWrap.innerHTML = `
+          <div class="fin-table-wrap">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th>Дата</th>
+                  <th class="num">Візитів</th>
+                  <th class="num">Готівка</th>
+                  <th class="num">Карта</th>
+                  <th class="num">Скакуну</th>
+                  <th class="num">Чистими</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${days
+                  .map(
+                    (d) => `
+                  <tr>
+                    <td class="tabular"><strong>${esc(d.date)}</strong></td>
+                    <td class="num">${d.count}</td>
+                    <td class="num">${fmtMoney(d.cash)}</td>
+                    <td class="num">${fmtMoney(d.card)}</td>
+                    <td class="num" style="color:${d.skakun_fee ? "var(--pulse)" : "var(--ink-muted)"};">${d.skakun_fee ? "−" + fmtMoney(d.skakun_fee) : "—"}</td>
+                    <td class="num" style="font-weight:700;color:var(--ok);">${fmtMoney(d.net)}</td>
+                  </tr>
+                `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      const bySvcWrap = document.getElementById("finByServiceWrap");
+      const svcs = data.by_service || [];
+      if (!svcs.length) {
+        bySvcWrap.innerHTML = `<p style="font-size:0.84rem;color:var(--ink-muted);">Даних по послугах немає.</p>`;
+      } else {
+        bySvcWrap.innerHTML = `
+          <div class="fin-table-wrap">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th>Послуга</th>
+                  <th class="num">К-сть</th>
+                  <th class="num">Оплачено</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${svcs
+                  .map(
+                    (sv) => `
+                  <tr>
+                    <td>${esc(sv.service_name)}</td>
+                    <td class="num">${sv.count}</td>
+                    <td class="num"><strong>${fmtMoney(sv.paid_total)}</strong>${sv.unpaid_total ? `<div style="font-size:0.72rem;color:var(--warn);">+${fmtMoney(sv.unpaid_total)} очік.</div>` : ""}</td>
+                  </tr>
+                `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+    } catch (ex) {
+      console.error("Finance load error:", ex);
+    }
+  }
+
+  function applyFinancePreset(preset) {
+    const today = todayIsoLocal();
+    const [y, m, d] = today.split("-").map(Number);
+    const fmt = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+
+    if (preset === "today") {
+      state.finFrom = today;
+      state.finTo = today;
+    } else if (preset === "yesterday") {
+      const yest = fmt(new Date(y, m - 1, d - 1));
+      state.finFrom = yest;
+      state.finTo = yest;
+    } else if (preset === "week") {
+      state.finFrom = fmt(new Date(y, m - 1, d - 6));
+      state.finTo = today;
+    } else if (preset === "this_month") {
+      state.finFrom = `${y}-${String(m).padStart(2, "0")}-01`;
+      state.finTo = today;
+    } else if (preset === "last_month") {
+      const firstPrev = new Date(y, m - 2, 1);
+      const lastPrev = new Date(y, m - 1, 0);
+      state.finFrom = fmt(firstPrev);
+      state.finTo = fmt(lastPrev);
+    } else if (preset === "year") {
+      state.finFrom = `${y}-01-01`;
+      state.finTo = today;
+    }
+
+    document.getElementById("finFrom").value = state.finFrom;
+    document.getElementById("finTo").value = state.finTo;
+    document.querySelectorAll(".js-fin-preset").forEach((b) => {
+      const active = b.dataset.preset === preset;
+      b.classList.toggle("btn--primary", active);
+      b.classList.toggle("btn--outline", !active);
+    });
+    loadFinance();
+  }
+
+  function exportFinanceCsv() {
+    const data = state.finData;
+    if (!data) return toast("Спочатку завантажте дані за період");
+    const rows = data.bookings || [];
+    const s = data.summary || {};
+    const payLabels = { unpaid: "Не оплачено", cash: "Готівка", card: "Карта" };
+    const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+
+    const lines = [
+      [csvEsc(`ФІНАНСОВИЙ ЗВІТ «ЕХО ПУЛЬС» (${data.from} — ${data.to})`)].join(";"),
+      "",
+      ["Код", "Дата", "Час", "Трив. (хв)", "Пацієнт", "Дата народження", "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума (грн)", "Примітка"].map(csvEsc).join(";"),
+    ];
+    for (const b of rows) {
+      lines.push(
+        [
+          b.code, b.visit_date, b.visit_time, b.duration || 30, b.patient_name,
+          fmtDob(b.birth_date, b.age), b.patient_phone, b.service_name,
+          b.source === "phone" ? "Телефон" : "Сайт",
+          STATUS_LABELS[b.status] || b.status,
+          payLabels[b.payment_status] || b.payment_status,
+          b.paid_amount || 0, b.notes || "",
+        ].map(csvEsc).join(";")
+      );
+    }
+    lines.push("");
+    lines.push([csvEsc("ПІДСУМОК ЗА ПЕРІОД"), csvEsc(`${data.from} — ${data.to}`), "", "", "", "", "", "", "", "", csvEsc("Готівка"), s.cash || 0, ""].join(";"));
+    lines.push(["", "", "", "", "", "", "", "", "", "", csvEsc("Карта"), s.card || 0, ""].join(";"));
+    lines.push(["", "", "", "", "", "", "", "", "", "", csvEsc("РАЗОМ ВИРУЧКА"), s.paid_total || 0, ""].join(";"));
+    lines.push(["", "", "", "", "", "", "", "", "", "", csvEsc("Розшифровка Холтерів (Скакун О. З.)"), s.skakun_total || 0, csvEsc(`До виплати: ${s.skakun_unpaid || 0} грн`)].join(";"));
+    lines.push(["", "", "", "", "", "", "", "", "", "", csvEsc("ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ"), s.net_total || 0, ""].join(";"));
+
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ehopuls-fin-${data.from}_${data.to}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Звіт за ${data.from} — ${data.to} завантажено!`);
+  }
+
+  async function loadHolter() {
+    try {
+      const data = await api(`/api/admin/holter?month=${encodeURIComponent(state.holterMonth)}`);
+      state.holterData = data;
+      const s = data.summary || { count: 0, clinic_total: 0, total_fee: 0, paid_fee: 0, unpaid_fee: 0 };
+      document.getElementById("hkCount").textContent = s.count;
+      document.getElementById("hkUnpaid").textContent = fmtMoney(s.unpaid_fee);
+      document.getElementById("hkPaid").textContent = fmtMoney(s.paid_fee);
+      document.getElementById("hkTotal").textContent = fmtMoney(s.total_fee);
+      document.getElementById("hkClinicSum").textContent = `Із загальної каси Холтерів: ${fmtMoney(s.clinic_total)}`;
+      renderHolterList();
+    } catch (ex) {
+      console.error("Holter load error:", ex);
+    }
+  }
+
+  function renderHolterList() {
+    const wrap = document.getElementById("holterList");
+    const items = state.holterData?.items || [];
+    if (!items.length) {
+      wrap.innerHTML = `<div class="empty-state">За ${esc(state.holterMonth)} записів на Холтер ЕКГ поки немає.<br /><span style="font-size:0.84rem;">Усі записи на послугу «Холтерівське моніторування ЕКГ» автоматично з’являються тут, або додайте вручну кнопкою вище.</span></div>`;
+      return;
+    }
+
+    wrap.innerHTML = items
+      .map(
+        (item) => `
+        <article class="holter-card ${item.paid ? "is-paid" : ""}" data-key="${esc(item.key)}">
+          <div>
+            <div class="appt-time tabular" style="font-size:1.35rem;">${esc(item.visit_date)}</div>
+            <div class="appt-date tabular">${item.visit_time ? esc(item.visit_time) + " · " : ""}${esc(item.code)}</div>
+          </div>
+
+          <div>
+            <div class="appt-patient" style="margin-top:0;">
+              ${esc(item.patient_name)}
+              ${!(Number(item.fee) > 0) ? `<span class="pill pill--unpaid" style="margin-left:6px;">⚠️ Не вказано суму</span>` : ""}
+            </div>
+            <div style="font-size:0.82rem;color:var(--ink-soft);margin-top:2px;">
+              Ціна Холтера: <strong class="tabular">${fmtMoney(item.total_price)}</strong>
+              ${item.patient_phone ? ` · <span class="tabular">${esc(item.patient_phone)}</span>` : ""}
+            </div>
+          </div>
+
+          <div class="holter-fee-box">
+            <label style="font-size:0.74rem;color:var(--ink-muted);font-weight:600;">Скакуну (грн):</label>
+            <input type="number" class="holter-fee-input tabular js-hk-fee" value="${item.fee || ""}" placeholder="800" min="0" step="50" />
+            <button type="button" class="fee-chip js-hk-preset" data-val="700">700</button>
+            <button type="button" class="fee-chip js-hk-preset" data-val="800">800</button>
+            <button type="button" class="fee-chip js-hk-preset" data-val="900">900</button>
+            <input type="text" class="holter-note-input js-hk-note" value="${esc(item.note)}" placeholder="1 доба / 2 доби…" />
+            <button type="button" class="btn btn--outline btn--sm js-hk-save">Зберегти</button>
+          </div>
+
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn--sm js-hk-toggle ${item.paid ? "btn--primary" : "btn--outline"}" style="${item.paid ? "background:var(--ok);" : ""}">
+              ${item.paid ? "✓ Виплачено" : "До виплати"}
+            </button>
+            ${
+              item.kind === "manual"
+                ? `<button type="button" class="btn btn--danger btn--sm js-hk-del" data-mid="${esc(item.manual_id)}" title="Видалити">✕</button>`
+                : ""
+            }
+          </div>
+        </article>
+      `
+      )
+      .join("");
+
+    wrap.querySelectorAll(".holter-card").forEach((card) => {
+      const key = card.dataset.key;
+      const item = items.find((x) => x.key === key);
+      if (!item) return;
+
+      const saveRow = async (overridePaid) => {
+        const feeVal = Number(card.querySelector(".js-hk-fee").value || 0);
+        const noteVal = card.querySelector(".js-hk-note").value.trim();
+        const paidVal = overridePaid !== undefined ? overridePaid : item.paid;
+        const payload =
+          item.kind === "manual"
+            ? { kind: "manual_update", manual_id: item.manual_id, fee: feeVal, note: noteVal, paid: paidVal }
+            : { booking_id: item.booking_id, fee: feeVal, note: noteVal, paid: paidVal };
+        await api("/api/admin/holter", { method: "POST", body: JSON.stringify(payload) });
+        toast("Дані по розшифровці збережено");
+        await loadHolter();
+        loadDashboard();
+      };
+
+      card.querySelector(".js-hk-save").addEventListener("click", () => saveRow());
+      card.querySelectorAll(".js-hk-preset").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          card.querySelector(".js-hk-fee").value = chip.dataset.val;
+          saveRow();
+        });
+      });
+      card.querySelector(".js-hk-fee").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveRow(); }
+      });
+      card.querySelector(".js-hk-toggle").addEventListener("click", () => saveRow(!item.paid));
+      card.querySelector(".js-hk-del")?.addEventListener("click", async (e) => {
+        if (!confirm("Видалити цей ручний запис розшифровки?")) return;
+        await api(`/api/admin/holter/${e.currentTarget.dataset.mid}`, { method: "DELETE" });
+        toast("Запис видалено");
+        await loadHolter();
+      });
+    });
+  }
+
+  function shiftHolterMonth(delta) {
+    const [y, m] = state.holterMonth.split("-").map(Number);
+    const dt = new Date(y, m - 1 + delta, 1);
+    state.holterMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+    document.getElementById("holterMonthPicker").value = state.holterMonth;
+    loadHolter();
+  }
+
+  function exportHolterCsv() {
+    const items = state.holterData?.items || [];
+    const s = state.holterData?.summary || { total_fee: 0, paid_fee: 0, unpaid_fee: 0 };
+    const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = [
+      ["Дата", "Код", "Пацієнт", "Ціна Холтера (грн)", "Сума Скакуну О. З. (грн)", "Статус виплати", "Примітка"].map(csvEsc).join(";"),
+    ];
+    for (const it of items) {
+      lines.push(
+        [it.visit_date, it.code, it.patient_name, it.total_price, it.fee, it.paid ? "Виплачено" : "До виплати", it.note]
+          .map(csvEsc)
+          .join(";")
+      );
+    }
+    lines.push("");
+    lines.push([csvEsc("ПІДСУМОК ЗА МІСЯЦЬ"), csvEsc(state.holterMonth), "", "", s.total_fee, csvEsc("Всього нараховано"), ""].join(";"));
+    lines.push(["", "", "", "", s.paid_fee, csvEsc("Вже виплачено"), ""].join(";"));
+    lines.push(["", "", "", "", s.unpaid_fee, csvEsc("ЗАЛИШИЛОСЬ ВІДДАТИ"), ""].join(";"));
+
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ehopuls-holter-skakun-${state.holterMonth}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Звіт по Скакуну за ${state.holterMonth} завантажено!`);
+  }
+
+  async function exportHolterYearCsv() {
+    const year = (state.holterMonth || state.date).slice(0, 4);
+    try {
+      const data = await api(`/api/admin/export-year?year=${encodeURIComponent(year)}`);
+      const items = data.holter_items || [];
+      const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const monthNames = ["Січень","Лютий","Березень","Квітень","Травень","Червень","Липень","Серпень","Вересень","Жовтень","Листопад","Грудень"];
+
+      const lines = [
+        [csvEsc(`РІЧНА ВІДОМІСТЬ РОЗШИФРОВОК ХОЛТЕРІВ — СКАКУН О. З. (${year})`)].join(";"),
+        "",
+        ["Місяць", "Кількість Холтерів", "Нараховано Скакуну (грн)", "Виплачено (грн)", "Залишок до виплати (грн)"].map(csvEsc).join(";"),
+      ];
+
+      let yCount = 0, yTotal = 0, yPaid = 0;
+      for (let m = 1; m <= 12; m++) {
+        const pref = `${year}-${String(m).padStart(2, "0")}`;
+        const mItems = items.filter((x) => String(x.visit_date || "").startsWith(pref));
+        const mTotal = mItems.reduce((s, x) => s + Number(x.fee || 0), 0);
+        const mPaid = mItems.filter((x) => x.paid).reduce((s, x) => s + Number(x.fee || 0), 0);
+        yCount += mItems.length;
+        yTotal += mTotal;
+        yPaid += mPaid;
+        lines.push([csvEsc(monthNames[m - 1]), mItems.length, mTotal, mPaid, mTotal - mPaid].join(";"));
+      }
+      lines.push([csvEsc(`РАЗОМ ЗА ${year}`), yCount, yTotal, yPaid, yTotal - yPaid].join(";"));
+      lines.push("");
+      lines.push([csvEsc("ДЕТАЛІЗАЦІЯ ПО ПАЦІЄНТАХ")].join(";"));
+      lines.push(["Дата", "Код", "Прізвище та ім’я пацієнта", "Ціна Холтера (грн)", "Сума Скакуну (грн)", "Статус", "Примітка"].map(csvEsc).join(";"));
+      for (const it of items) {
+        lines.push(
+          [it.visit_date, it.code, it.patient_name, it.total_price, it.fee, it.paid ? "Виплачено" : "До виплати", it.note]
+            .map(csvEsc)
+            .join(";")
+        );
+      }
+
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ehopuls-holter-skakun-${year}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Річний звіт по Скакуну за ${year} завантажено!`);
+    } catch (ex) {
+      toast("Помилка експорту: " + ex.message);
+    }
+  }
+
+  async function exportClinicYearCsv() {
+    const year = state.date.slice(0, 4);
+    try {
+      const data = await api(`/api/admin/export-year?year=${encodeURIComponent(year)}`);
+      const rows = data.bookings || [];
+      const holters = data.holter_items || [];
+      const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const monthNames = ["Січень","Лютий","Березень","Квітень","Травень","Червень","Липень","Серпень","Вересень","Жовтень","Листопад","Грудень"];
+
+      const lines = [
+        [csvEsc(`РІЧНИЙ ФІНАНСОВИЙ ЗВІТ КАБІНЕТУ «ЕХО ПУЛЬС» (${year})`)].join(";"),
+        "",
+        ["Місяць", "Активних візитів", "Готівка (грн)", "Карта / термінал (грн)", "Разом каса (грн)", "Розшифровка Холтерів Скакуну (грн)", "Чистий залишок кабінету (грн)"].map(csvEsc).join(";"),
+      ];
+
+      let yCnt = 0, yCash = 0, yCard = 0, yHolterFee = 0;
+      for (let m = 1; m <= 12; m++) {
+        const pref = `${year}-${String(m).padStart(2, "0")}`;
+        const mActive = rows.filter((r) => String(r.visit_date || "").startsWith(pref) && r.status !== "cancelled" && r.status !== "no_show");
+        const mCash = mActive.filter((r) => r.payment_status === "cash").reduce((s, r) => s + Number(r.paid_amount || 0), 0);
+        const mCard = mActive.filter((r) => r.payment_status === "card").reduce((s, r) => s + Number(r.paid_amount || 0), 0);
+        const mFee = holters.filter((h) => String(h.visit_date || "").startsWith(pref)).reduce((s, h) => s + Number(h.fee || 0), 0);
+        const mTotal = mCash + mCard;
+        yCnt += mActive.length;
+        yCash += mCash;
+        yCard += mCard;
+        yHolterFee += mFee;
+        lines.push([csvEsc(monthNames[m - 1]), mActive.length, mCash, mCard, mTotal, mFee, mTotal - mFee].join(";"));
+      }
+      const yGross = yCash + yCard;
+      lines.push([csvEsc(`РАЗОМ ЗА ${year}`), yCnt, yCash, yCard, yGross, yHolterFee, yGross - yHolterFee].join(";"));
+
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ehopuls-zvit-rik-${year}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Річний звіт кабінету за ${year} завантажено!`);
+    } catch (ex) {
+      toast("Помилка експорту: " + ex.message);
+    }
+  }
+
+  function populateContentEditor() {
+    const c = state.catalog.clinic;
+    const marta = state.catalog.doctors.find((d) => d.id === "marta");
+    const oleksiy = state.catalog.doctors.find((d) => d.id === "oleksiy");
+    const diana = state.catalog.doctors.find((d) => d.id === "diana");
+    document.getElementById("edHours").value = c.work_hours || "";
+    document.getElementById("edEquipment").value = c.equipment || "";
+    document.getElementById("edMartaBio").value = marta?.bio || "";
+    document.getElementById("edMartaExtra").value = marta?.extra_note || "";
+    document.getElementById("edOleksiyBio").value = oleksiy?.bio || "";
+    const edDiana = document.getElementById("edDianaBio");
+    if (edDiana) edDiana.value = diana?.bio || "";
+
+    const pricesGrid = document.getElementById("edPricesGrid");
+    pricesGrid.innerHTML = state.catalog.services
+      .map(
+        (s) => `
+        <span style="font-size:0.84rem;">${esc(s.name)}</span>
+        <input type="number" class="input tabular js-svc-price" data-id="${s.id}" value="${s.price}" min="0" step="50" style="padding:7px 10px;" />
+      `
+      )
+      .join("");
+
+    renderAdminGallery();
+  }
+
+  function renderAdminGallery() {
+    const wrap = document.getElementById("adminGalleryPreview");
+    const gal = state.catalog.gallery || [];
+    if (!gal.length) {
+      wrap.innerHTML = `<div style="grid-column:1/-1;font-size:0.82rem;color:var(--ink-muted);">Фото кабінету ще не додано (секція прихована на сайті).</div>`;
+      return;
+    }
+    wrap.innerHTML = gal
+      .map(
+        (url, idx) => `
+        <div style="position:relative;aspect-ratio:4/3;border-radius:8px;overflow:hidden;border:1px solid var(--line);">
+          <img src="${esc(url)}" style="width:100%;height:100%;object-fit:cover;" />
+          <button type="button" class="js-rm-gal" data-idx="${idx}" style="position:absolute;top:4px;right:4px;background:rgba(13,17,20,0.8);color:#fff;border:0;border-radius:50%;width:22px;height:22px;cursor:pointer;font-size:12px;">✕</button>
+        </div>
+      `
+      )
+      .join("");
+
+    wrap.querySelectorAll(".js-rm-gal").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const next = (state.catalog.gallery || []).filter((_, i) => i !== Number(btn.dataset.idx));
+        const res = await api("/api/admin/content", {
+          method: "POST",
+          body: JSON.stringify({ gallery: next }),
+        });
+        state.catalog = res.catalog;
+        renderAdminGallery();
+        toast("Фото видалено");
+      });
+    });
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadPhoto(inputEl, target) {
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    try {
+      const data_url = await readFileAsDataUrl(file);
+      const res = await api("/api/admin/upload", {
+        method: "POST",
+        body: JSON.stringify({ data_url, target }),
+      });
+      state.catalog = res.catalog;
+      renderAdminGallery();
+      toast("Фото оновлено на сайті!");
+      inputEl.value = "";
+    } catch (ex) {
+      toast("Помилка: " + ex.message);
+    }
+  }
+
+  async function loadDashboard() {
+    const qs = new URLSearchParams({ date: state.date, range: state.range });
+    if (state.searchQuery) qs.set("q", state.searchQuery);
+    const data = await api(`/api/admin/dashboard?${qs}`);
+    state.dashboard = data;
+
+    // KPIs
+    const d = data.stats_day;
+    const m = data.stats_month;
+    document.getElementById("kpiDayCount").textContent = d.count;
+    document.getElementById("kpiDaySource").textContent = `Сайт: ${d.website_count} · Дзвінки: ${d.phone_count}`;
+    document.getElementById("kpiDayPaid").textContent = fmtMoney(d.paid_total);
+    document.getElementById("kpiDaySplit").textContent = `Готівка: ${fmtMoney(d.cash)} · Карта: ${fmtMoney(d.card)}`;
+    document.getElementById("kpiDayUnpaid").textContent = fmtMoney(d.unpaid_expected);
+    document.getElementById("kpiMonthPaid").textContent = fmtMoney(m.paid_total);
+    document.getElementById("kpiMonthSplit").textContent = `Готівка: ${fmtMoney(m.cash)} · Карта: ${fmtMoney(m.card)}`;
+    const netEl = document.getElementById("kpiMonthNet");
+    if (netEl) {
+      netEl.textContent = m.skakun_total
+        ? `Скакуну: −${fmtMoney(m.skakun_total)} · Чистими: ${fmtMoney(m.net_total)}`
+        : "";
+    }
+
+    const cbBadge = document.getElementById("cbBadge");
+    if (data.new_callbacks_count > 0) {
+      cbBadge.style.display = "inline-block";
+      cbBadge.textContent = data.new_callbacks_count;
+    } else {
+      cbBadge.style.display = "none";
+    }
+
+    const unpaidBtn = document.getElementById("unpaidFilterBtn");
+    if (unpaidBtn) {
+      unpaidBtn.textContent = data.unpaid_all_count > 0 ? `Не закриті (${data.unpaid_all_count})` : "Не закриті";
+    }
+
+    const holterBadge = document.getElementById("holterBadge");
+    if (holterBadge) {
+      if (data.holter_missing_fee_count > 0) {
+        holterBadge.style.display = "inline-block";
+        holterBadge.textContent = data.holter_missing_fee_count;
+      } else {
+        holterBadge.style.display = "none";
+      }
+    }
+
+    renderVisualCalendar();
+    renderBookings();
+    renderCallbacks();
+    renderBlocks();
+  }
+
+  function buildScheduleSlots(startHHMM, endHHMM) {
+    const [sh, sm] = String(startHHMM || "12:00").split(":").map(Number);
+    const [eh, em] = String(endHHMM || "17:00").split(":").map(Number);
+    const out = [];
+    for (let m = sh * 60 + sm; m + 30 <= eh * 60 + em; m += 30) {
+      out.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+    }
+    return out;
+  }
+
+  function populateBlockTimeOptions() {
+    const sc = state.catalog?.schedule || { weekday_start: "12:00", weekday_end: "17:00" };
+    const slots = buildScheduleSlots(sc.weekday_start, sc.weekday_end);
+    const el = document.getElementById("blockTime");
+    if (!el) return;
+    el.innerHTML = `<option value="ALL">Весь день</option>` + slots.map((t) => `<option value="${t}">${t}</option>`).join("");
+  }
+
+  function renderVisualCalendar() {
+    const cal14 = state.dashboard?.calendar_14 || [];
+    const strip = document.getElementById("adminCalStrip");
+    if (strip && cal14.length) {
+      strip.innerHTML = cal14
+        .map((d) => {
+          const dayNum = Number(d.date.slice(8, 10));
+          const mon = UA_MON[Number(d.date.slice(5, 7)) - 1];
+          const cls = [
+            "cal-day",
+            d.date === state.date ? "is-selected" : "",
+            d.is_full_blocked ? "is-blocked" : d.is_closed ? "is-weekend" : d.count > 0 ? "has-bookings" : "",
+          ].join(" ");
+          let tag = `<span class="cal-day-tag cal-day-tag--free">вільно</span>`;
+          if (d.is_full_blocked) tag = `<span class="cal-day-tag cal-day-tag--off">закрито</span>`;
+          else if (d.is_closed) tag = `<span class="cal-day-tag cal-day-tag--off">вихідний</span>`;
+          else if (d.count > 0) tag = `<span class="cal-day-tag cal-day-tag--busy">${d.count} зап.</span>`;
+
+          return `
+            <button type="button" class="${cls}" data-cal-date="${d.date}">
+              <span class="cal-day-wd">${UA_WD[d.wd]} · ${mon}</span>
+              <span class="cal-day-num tabular">${dayNum}</span>
+              ${tag}
+            </button>
+          `;
+        })
+        .join("");
+
+      strip.querySelectorAll("[data-cal-date]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.date = btn.dataset.calDate;
+          document.getElementById("datePicker").value = state.date;
+          loadDashboard();
+        });
+      });
+    }
+
+    // Сітка годин обраного дня
+    const slotsWrap = document.getElementById("adminDaySlots");
+    const headEl = document.getElementById("daySlotsHeading");
+    const fullBtn = document.getElementById("toggleFullDayBlockBtn");
+    const daySlots = state.dashboard?.day_slots || [];
+    const fullBlock = state.dashboard?.full_day_block || null;
+
+    if (headEl) headEl.textContent = `Години прийому на ${state.date}`;
+
+    if (fullBtn) {
+      if (state.dashboard?.day_is_closed) {
+        fullBtn.style.display = "none";
+      } else if (fullBlock) {
+        fullBtn.style.display = "inline-flex";
+        fullBtn.textContent = "🔓 Відкрити весь день";
+        fullBtn.onclick = async () => {
+          await api(`/api/admin/blocks/${fullBlock.id}`, { method: "DELETE" });
+          toast("День знову відкрито для запису");
+          loadDashboard();
+        };
+      } else {
+        fullBtn.style.display = "inline-flex";
+        fullBtn.textContent = "🔒 Закрити весь день";
+        fullBtn.onclick = async () => {
+          await api("/api/admin/blocks", {
+            method: "POST",
+            body: JSON.stringify({ block_date: state.date, block_time: "ALL", reason: "Вихідний" }),
+          });
+          toast("Весь день закрито для онлайн-запису");
+          loadDashboard();
+        };
+      }
+    }
+
+    if (!slotsWrap) return;
+    if (!daySlots.length) {
+      slotsWrap.innerHTML = `<div style="grid-column:1/-1;font-size:0.84rem;color:var(--ink-muted);padding:8px 0;">На ${esc(state.date)} — вихідний день (робочі години не задані). Оберіть робочий день у календарі вище.</div>`;
+      return;
+    }
+
+    slotsWrap.innerHTML = daySlots
+      .map((s) => {
+        if (s.state === "booked") {
+          const contNote = s.is_continuation ? ` <span style="opacity:0.75;">(2-га пол. години)</span>` : s.duration >= 60 ? ` <span style="opacity:0.75;">(1 год)</span>` : "";
+          return `
+            <div class="slot-tile slot-tile--booked">
+              <div class="slot-tile-top">
+                <span class="slot-tile-time tabular">${esc(s.time)}</span>
+                <span style="font-size:0.7rem;font-weight:700;color:var(--pulse);">${s.source === "phone" ? "📞" : "🌐"} Зайнято</span>
+              </div>
+              <div class="slot-tile-info" title="${esc(s.patient_name)} — ${esc(s.service_name)}"><strong>${esc(s.patient_name)}</strong>${contNote}</div>
+              <div class="slot-tile-info">${esc(s.service_name)}</div>
+            </div>
+          `;
+        }
+        if (s.state === "blocked") {
+          return `
+            <div class="slot-tile slot-tile--blocked">
+              <div class="slot-tile-top">
+                <span class="slot-tile-time tabular">${esc(s.time)}</span>
+                <span style="font-size:0.7rem;font-weight:700;color:var(--warn);">🔒 Закрито</span>
+              </div>
+              <div class="slot-tile-info">${esc(s.reason)}</div>
+              <div class="slot-tile-actions">
+                <button type="button" class="slot-mini-btn slot-mini-btn--unlock js-slot-unlock" data-block-id="${s.block_id}">Відкрити ✕</button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="slot-tile slot-tile--free">
+            <div class="slot-tile-top">
+              <span class="slot-tile-time tabular">${esc(s.time)}</span>
+              <span style="font-size:0.7rem;font-weight:700;color:var(--ok);">Вільно</span>
+            </div>
+            <div class="slot-tile-actions">
+              <button type="button" class="slot-mini-btn js-slot-book" data-time="${esc(s.time)}">+ Запис</button>
+              <button type="button" class="slot-mini-btn slot-mini-btn--lock js-slot-lock" data-time="${esc(s.time)}" title="Закрити годину">🔒</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    slotsWrap.querySelectorAll(".js-slot-book").forEach((btn) => {
+      btn.addEventListener("click", () => openPhoneModal({ time: btn.dataset.time }));
+    });
+
+    slotsWrap.querySelectorAll(".js-slot-lock").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api("/api/admin/blocks", {
+          method: "POST",
+          body: JSON.stringify({ block_date: state.date, block_time: btn.dataset.time, reason: "Закрито вручну" }),
+        });
+        toast(`Годину ${btn.dataset.time} закрито`);
+        loadDashboard();
+      });
+    });
+
+    slotsWrap.querySelectorAll(".js-slot-unlock").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/admin/blocks/${btn.dataset.blockId}`, { method: "DELETE" });
+        toast("Годину знову відкрито");
+        loadDashboard();
+      });
+    });
+  }
+
+  function normalizeUaPhone(phone) {
+    let digits = String(phone || "").replace(/\D/g, "");
+    if (digits.startsWith("0") && digits.length === 10) digits = "38" + digits;
+    else if (digits.length === 9) digits = "380" + digits;
+    return digits;
+  }
+
+  function buildReminderText(b) {
+    const prep = b.service_id === "echo_tee"
+      ? " Нагадуємо: ЧСЕХО проводиться строго натщесерце (не їсти за 6 год, не пити за 2 год)."
+      : b.service_id === "holter_12"
+      ? " Перед візитом бажано прийняти душ і прийти у вільній бавовняній футболці."
+      : "";
+    return `Добрий день, ${b.patient_name}! Нагадуємо про ваш запис у кабінет «ЕХО ПУЛЬС» (вул. Гетьмана Мазепи, 89, навпроти міської лікарні): ${b.visit_date} о ${b.visit_time} — ${b.service_name}.${prep} За потреби телефонуйте: +380 (98) 071 96 21.`;
+  }
+
+  function renderBookings() {
+    const list = document.getElementById("bookingsList");
+    const rows = state.dashboard?.bookings || [];
+
+    if (!rows.length) {
+      const emptyMsg = state.searchQuery
+        ? `За запитом «${esc(state.searchQuery)}» пацієнтів не знайдено.`
+        : `На обраний період записів поки немає.<br /><br /><button type="button" class="btn btn--primary btn--sm" id="emptyNewBtn">+ Додати запис по телефону</button>`;
+      list.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+      document.getElementById("emptyNewBtn")?.addEventListener("click", () => openPhoneModal());
+      return;
+    }
+
+    list.innerHTML = rows
+      .map((b) => {
+        const isCancelled = b.status === "cancelled" || b.status === "no_show";
+        const digits = normalizeUaPhone(b.patient_phone);
+        const reminder = buildReminderText(b);
+        const srcPill =
+          b.source === "phone"
+            ? `<span class="pill pill--phone">📞 Дзвінок</span>`
+            : `<span class="pill pill--web">🌐 Сайт</span>`;
+        const payPill =
+          b.payment_status === "cash"
+            ? `<span class="pill pill--paid">💵 Готівка · ${fmtMoney(b.paid_amount)}</span>`
+            : b.payment_status === "card"
+            ? `<span class="pill pill--paid">💳 Карта · ${fmtMoney(b.paid_amount)}</span>`
+            : `<span class="pill pill--unpaid">Не закрито · ${fmtMoney(b.price)}</span>`;
+
+        return `
+          <article class="appt-card ${isCancelled ? "is-cancelled" : ""}" data-id="${b.id}">
+            <div>
+              <div class="appt-time tabular">${esc(b.visit_time)}</div>
+              <div class="appt-date tabular">${esc(b.visit_date)} · ${b.duration} хв</div>
+              <div style="font-size:0.72rem;color:var(--ink-muted);margin-top:3px;">${esc(b.code)}</div>
+            </div>
+
+            <div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                ${srcPill}
+                ${payPill}
+              </div>
+              <div class="appt-patient">
+                ${esc(b.patient_name)}
+                ${b.birth_date ? `<span class="dob-tag tabular">🎂 ${esc(fmtDob(b.birth_date, b.age))}</span>` : ""}
+              </div>
+              <a class="appt-phone tabular" href="tel:+${esc(digits)}">${esc(b.patient_phone)}</a>
+              <div class="appt-quick-links">
+                <a class="quick-chip js-copy-remind" data-text="${esc(reminder)}" href="viber://chat?number=%2B${esc(digits)}" title="Скопіювати нагадування і відкрити Viber">Viber ↗</a>
+                <a class="quick-chip js-copy-remind" data-text="${esc(reminder)}" href="https://t.me/+${esc(digits)}" target="_blank" rel="noopener" title="Скопіювати нагадування і відкрити Telegram">TG ↗</a>
+                <button type="button" class="quick-chip js-copy-only" data-text="${esc(reminder)}" title="Скопіювати текст нагадування для SMS/месенджера">📋 Текст</button>
+                <button type="button" class="quick-chip js-reschedule" data-id="${b.id}">📅 Перенести</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="appt-service">${esc(b.service_name)}</div>
+              <div class="appt-doc">${esc(b.doctor_name)}</div>
+              ${b.notes ? `<div class="appt-notes">«${esc(b.notes)}»</div>` : ""}
+            </div>
+
+            <div class="appt-controls">
+              <div class="control-row">
+                <select class="select select--compact js-status" data-id="${b.id}">
+                  ${Object.entries(STATUS_LABELS)
+                    .map(([k, lbl]) => `<option value="${k}" ${b.status === k ? "selected" : ""}>${lbl}</option>`)
+                    .join("")}
+                </select>
+                <button type="button" class="btn btn--danger btn--sm js-del" data-id="${b.id}" title="Видалити запис">✕</button>
+              </div>
+              <div class="pay-chips">
+                <button type="button" class="pay-chip js-pay ${b.payment_status === "unpaid" ? "is-active-unpaid" : ""}" data-id="${b.id}" data-pay="unpaid">Не закр.</button>
+                <button type="button" class="pay-chip js-pay ${b.payment_status === "cash" ? "is-active" : ""}" data-id="${b.id}" data-pay="cash">💵 Готівка</button>
+                <button type="button" class="pay-chip js-pay ${b.payment_status === "card" ? "is-active" : ""}" data-id="${b.id}" data-pay="card">💳 Карта</button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    list.querySelectorAll(".js-copy-remind").forEach((a) => {
+      a.addEventListener("click", () => {
+        navigator.clipboard?.writeText(a.dataset.text).catch(() => {});
+        toast("Текст нагадування скопійовано — просто вставте в чат!");
+      });
+    });
+
+    list.querySelectorAll(".js-copy-only").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.text);
+          toast("Текст нагадування скопійовано!");
+        } catch {
+          prompt("Скопіюйте текст нагадування:", btn.dataset.text);
+        }
+      });
+    });
+
+    list.querySelectorAll(".js-reschedule").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
+        if (bk) openRescheduleModal(bk);
+      });
+    });
+
+    list.querySelectorAll(".js-status").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        await api(`/api/admin/bookings/${sel.dataset.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: sel.value }),
+        });
+        toast("Статус оновлено");
+        loadDashboard();
+      });
+    });
+
+    list.querySelectorAll(".js-pay").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pay = btn.dataset.pay;
+        const payload = { payment_status: pay };
+        if (pay === "cash" || pay === "card") payload.status = "completed";
+        await api(`/api/admin/bookings/${btn.dataset.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        toast(pay === "unpaid" ? "Оплату скинуто" : "Оплату зафіксовано");
+        loadDashboard();
+      });
+    });
+
+    list.querySelectorAll(".js-del").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Видалити цей запис остаточно?")) return;
+        await api(`/api/admin/bookings/${btn.dataset.id}`, { method: "DELETE" });
+        toast("Запис видалено");
+        loadDashboard();
+      });
+    });
+  }
+
+  function renderCallbacks() {
+    const list = document.getElementById("callbacksList");
+    const rows = state.dashboard?.callbacks || [];
+    if (!rows.length) {
+      list.innerHTML = `<div class="empty-state">Запитів на зворотний дзвінок поки немає.</div>`;
+      return;
+    }
+
+    list.innerHTML = rows
+      .map((c) => {
+        const cm = String(c.comment || "").toLowerCase();
+        let prepHint = "";
+        if (cm.includes("чсехо") || cm.includes("стравох") || cm.includes("tee")) {
+          prepHint = "⚠️ ЧСЕХО: нагадайте по телефону — строго натщесерце (не їсти 6 год, не пити 2 год)!";
+        } else if (cm.includes("холтер") || cm.includes("holter")) {
+          prepHint = "ℹ️ Холтер: попередьте про душ перед візитом і вільну бавовняну футболку.";
+        } else if (cm.includes("холестерин") || cm.includes("ліпід")) {
+          prepHint = "ℹ️ Холестерин: попередьте не їсти жирної їжі за 4–6 год до візиту.";
+        }
+        return `
+        <article class="appt-card" style="grid-template-columns:1fr auto;">
+          <div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="pill ${c.status === "new" ? "pill--phone" : "pill--paid"}">${c.status === "new" ? "Новий дзвінок" : "Опрацьовано"}</span>
+              <span style="font-size:0.78rem;color:var(--ink-muted);" class="tabular">${esc(c.created_at.replace("T", " "))}</span>
+            </div>
+            <div class="appt-patient" style="margin-top:6px;">${esc(c.patient_name)}</div>
+            <a class="appt-phone tabular" href="tel:${esc(c.patient_phone.replace(/[^+\d]/g, ""))}">${esc(c.patient_phone)}</a>
+            ${c.comment ? `<div class="appt-notes">«${esc(c.comment)}»</div>` : ""}
+            ${prepHint ? `<div style="margin-top:6px;padding:6px 10px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-size:0.78rem;font-weight:600;">${esc(prepHint)}</div>` : ""}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn--primary btn--sm js-cb-book" data-name="${esc(c.patient_name)}" data-phone="${esc(c.patient_phone)}" data-id="${c.id}">Записати на прийом</button>
+            ${
+              c.status === "new"
+                ? `<button type="button" class="btn btn--outline btn--sm js-cb-done" data-id="${c.id}">Позначити опрацьованим</button>`
+                : ""
+            }
+          </div>
+        </article>
+      `;
+      })
+      .join("");
+
+    list.querySelectorAll(".js-cb-done").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/admin/callbacks/${btn.dataset.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "called" }),
+        });
+        toast("Запит позначено як опрацьований");
+        loadDashboard();
+      });
+    });
+
+    list.querySelectorAll(".js-cb-book").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openPhoneModal({
+          name: btn.dataset.name,
+          phone: btn.dataset.phone,
+          callbackId: btn.dataset.id,
+        });
+      });
+    });
+  }
+
+  function renderBlocks() {
+    const list = document.getElementById("blocksList");
+    const rows = state.dashboard?.blocks || [];
+    if (!rows.length) {
+      list.innerHTML = `<p style="color:var(--ink-muted);font-size:0.86rem;">Немає заблокованих дат або годин.</p>`;
+      return;
+    }
+    const docNames = { all: "Весь кабінет", marta: "Марта Гудзенко", oleksiy: "Олексій Скакун" };
+    list.innerHTML = rows
+      .map(
+        (b) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;">
+          <div>
+            <strong class="tabular">${esc(b.block_date)} · ${b.block_time === "ALL" ? "Весь день" : esc(b.block_time)}</strong>
+            <div style="font-size:0.82rem;color:var(--ink-soft);">${esc(docNames[b.doctor_id] || b.doctor_id)}${b.reason ? ` — ${esc(b.reason)}` : ""}</div>
+          </div>
+          <button type="button" class="btn btn--danger btn--sm js-del-block" data-id="${b.id}">Зняти</button>
+        </div>
+      `
+      )
+      .join("");
+
+    list.querySelectorAll(".js-del-block").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/admin/blocks/${btn.dataset.id}`, { method: "DELETE" });
+        toast("Блокування знято");
+        loadDashboard();
+      });
+    });
+  }
+
+  /* ─── Phone Booking Modal (Standard & Unplanned) ─── */
+  let activeCallbackId = null;
+  let isUnplannedMode = false;
+
+  function todayIsoLocal() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function nextWorkingDateIso(fromIso) {
+    const sc = state.catalog?.schedule || { saturday_open: false, sunday_open: false };
+    const [y, m, day] = (fromIso || todayIsoLocal()).split("-").map(Number);
+    const dt = new Date(y, m - 1, day);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (dt < today) dt.setTime(today.getTime());
+    for (let i = 0; i < 14; i++) {
+      const wd = dt.getDay();
+      const closed = (wd === 0 && !sc.sunday_open) || (wd === 6 && !sc.saturday_open);
+      if (!closed) {
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      }
+      dt.setDate(dt.getDate() + 1);
+    }
+    return todayIsoLocal();
+  }
+
+  function populateModalCatalog() {
+    const svcEl = document.getElementById("pbService");
+    svcEl.innerHTML = state.catalog.services
+      .map((s) => `<option value="${s.id}">${esc(s.name)} (~${s.duration >= 60 ? "1 год" : s.duration + " хв"}) — ${fmtMoney(s.price)}</option>`)
+      .join("");
+
+    svcEl.addEventListener("change", () => refreshModalSlots());
+    document.getElementById("pbDate").addEventListener("change", () => refreshModalSlots());
+    populateBlockTimeOptions();
+  }
+
+  async function refreshModalSlots(preferredTime = "") {
+    const dateVal = document.getElementById("pbDate").value;
+    const svcVal = document.getElementById("pbService").value;
+    const timeEl = document.getElementById("pbTime");
+    const errEl = document.getElementById("pbError");
+    const submitBtn = document.getElementById("pbSubmitBtn");
+    const durHint = document.getElementById("pbDurationHint");
+
+    const svcObj = state.catalog?.services?.find((s) => s.id === svcVal);
+    const isHour = (svcObj?.duration || 30) >= 60;
+    if (durHint) {
+      durHint.textContent = isHour
+        ? "⏱ Процедура триває приблизно 1 годину — автоматично бронюються 2 суміжні слоти по 30 хв."
+        : "⏱ Орієнтовна тривалість процедури: ~30 хв (1 слот).";
+      durHint.style.color = isHour ? "var(--pulse)" : "var(--ink-muted)";
+    }
+
+    const prepBox = document.getElementById("pbPrepBox");
+    const prepText = document.getElementById("pbPrepText");
+    const prepCheck = document.getElementById("pbPrepConfirmed");
+    if (prepBox && prepText && prepCheck) {
+      if (svcObj?.prep) {
+        if (prepBox.dataset.lastSvc !== svcObj.id) {
+          prepCheck.checked = false;
+          prepBox.dataset.lastSvc = svcObj.id;
+        }
+        prepText.textContent = svcObj.prep;
+        prepBox.style.display = "block";
+      } else {
+        prepBox.style.display = "none";
+        prepBox.dataset.lastSvc = "";
+        prepCheck.checked = false;
+      }
+    }
+
+    if (isUnplannedMode) {
+      errEl.style.display = "none";
+      submitBtn.disabled = false;
+      return;
+    }
+
+    const today = todayIsoLocal();
+    if (!dateVal || dateVal < today) {
+      timeEl.innerHTML = `<option value="">Минула дата недоступна</option>`;
+      errEl.textContent = "Для звичайного запису не можна обрати минулу дату. Для запису заднім числом скористайтесь кнопкою «⚡ Позаплановий».";
+      errEl.style.display = "block";
+      submitBtn.disabled = true;
+      return;
+    }
+
+    try {
+      const qs = new URLSearchParams({ date: dateVal, service_id: svcVal });
+      const data = await fetch(`/api/slots?${qs}`).then((r) => r.json());
+      if (data.closed || !data.slots || !data.slots.length) {
+        timeEl.innerHTML = `<option value="">Вихідний або день закрито</option>`;
+        errEl.textContent = "Цей день є вихідним або заблокованим. Оберіть робочий день (Пн–Пт) або скористайтесь кнопкою «⚡ Позаплановий».";
+        errEl.style.display = "block";
+        submitBtn.disabled = true;
+        return;
+      }
+
+      const anyAvail = data.slots.some((s) => s.available);
+      timeEl.innerHTML = data.slots
+        .map((s) => {
+          const suffix = s.available
+            ? isHour
+              ? " — вільно (1 год)"
+              : " — вільно"
+            : s.reason === "need_60"
+            ? " — недоступно (треба 1 год, сусідній слот зайнятий)"
+            : " — зайнято";
+          return `<option value="${s.time}" ${!s.available ? "disabled" : ""}>${s.time}${suffix}</option>`;
+        })
+        .join("");
+
+      if (!anyAvail) {
+        errEl.textContent = isHour
+          ? "На обрану дату немає вільного 1-годинного вікна (2 суміжні слоти). Оберіть інший день або «⚡ Позаплановий»."
+          : "На обрану дату всі робочі години зайняті. Оберіть інший день або «⚡ Позаплановий».";
+        errEl.style.display = "block";
+        submitBtn.disabled = true;
+        return;
+      }
+
+      errEl.style.display = "none";
+      submitBtn.disabled = false;
+
+      if (preferredTime && data.slots.find((s) => s.time === preferredTime && s.available)) {
+        timeEl.value = preferredTime;
+      } else {
+        const firstFree = data.slots.find((s) => s.available);
+        if (firstFree) timeEl.value = firstFree.time;
+      }
+    } catch (_) {
+      errEl.textContent = "Не вдалося перевірити вільні години.";
+      errEl.style.display = "block";
+    }
+  }
+
+  function openPhoneModal(prefill = {}) {
+    activeCallbackId = prefill.callbackId || null;
+    isUnplannedMode = Boolean(prefill.unplanned);
+
+    document.getElementById("phoneBookingForm").reset();
+    document.getElementById("pbName").value = prefill.name || "";
+    document.getElementById("pbPhone").value = prefill.phone || "";
+    document.getElementById("pbError").style.display = "none";
+    document.getElementById("pbSubmitBtn").disabled = false;
+
+    const dateInp = document.getElementById("pbDate");
+    const timeSel = document.getElementById("pbTime");
+    const timeCustom = document.getElementById("pbTimeCustom");
+    const titleEl = document.getElementById("pbModalTitle");
+    const bannerEl = document.getElementById("pbUnplannedBanner");
+
+    if (isUnplannedMode) {
+      titleEl.textContent = "⚡ Позаплановий запис";
+      bannerEl.style.display = "block";
+      dateInp.removeAttribute("min");
+      dateInp.value = prefill.date || state.date || todayIsoLocal();
+      timeSel.style.display = "none";
+      timeCustom.style.display = "block";
+      timeCustom.value = prefill.time || "10:00";
+    } else {
+      titleEl.textContent = "Новий запис (по телефону)";
+      bannerEl.style.display = "none";
+      const today = todayIsoLocal();
+      dateInp.min = today;
+      dateInp.value = prefill.date ? (prefill.date < today ? nextWorkingDateIso(today) : prefill.date) : nextWorkingDateIso(state.date);
+      timeSel.style.display = "block";
+      timeCustom.style.display = "none";
+    }
+
+    document.getElementById("newBookingModal").classList.add("is-open");
+    refreshModalSlots(prefill.time || "");
+    setTimeout(() => document.getElementById("pbName").focus(), 50);
+  }
+
+  function closePhoneModal() {
+    document.getElementById("newBookingModal").classList.remove("is-open");
+  }
+
+  async function refreshRescheduleSlots() {
+    const bk = state.rescheduleTarget;
+    if (!bk) return;
+    const dateVal = document.getElementById("rsDate").value;
+    const timeEl = document.getElementById("rsTime");
+    const sc = state.catalog?.schedule || { weekday_start: "12:00", weekday_end: "17:00" };
+    const workingSlots = buildScheduleSlots(sc.weekday_start, sc.weekday_end);
+
+    try {
+      const qs = new URLSearchParams({ date: dateVal, service_id: bk.service_id });
+      const data = await fetch(`/api/slots?${qs}`).then((r) => r.json());
+      if (data.closed || !data.slots || !data.slots.length) {
+        timeEl.innerHTML = `<option value="">Вихідний день</option>` +
+          workingSlots.map((t) => `<option value="${t}">${t} (поза графіком)</option>`).join("");
+        return;
+      }
+      timeEl.innerHTML = data.slots
+        .map((s) => {
+          const isOwn = dateVal === bk.visit_date && s.time === bk.visit_time;
+          const avail = s.available || isOwn;
+          const label = isOwn
+            ? " — поточний час"
+            : avail
+            ? " — вільно"
+            : s.reason === "need_60"
+            ? " — недоступно (треба 1 год)"
+            : " — зайнято";
+          return `<option value="${s.time}" ${!avail ? "disabled" : ""}>${s.time}${label}</option>`;
+        })
+        .join("");
+      const firstFree = data.slots.find((s) => s.available);
+      if (firstFree) timeEl.value = firstFree.time;
+      return;
+    } catch (_) {}
+
+    timeEl.innerHTML = workingSlots.map((t) => `<option value="${t}">${t}</option>`).join("");
+  }
+
+  function openRescheduleModal(bk) {
+    state.rescheduleTarget = bk;
+    document.getElementById("rescheduleSummary").textContent =
+      `${bk.patient_name} · ${bk.service_name} (зараз: ${bk.visit_date} о ${bk.visit_time})`;
+    const rsDate = document.getElementById("rsDate");
+    rsDate.min = todayIsoLocal();
+    rsDate.value = bk.visit_date < todayIsoLocal() ? nextWorkingDateIso(todayIsoLocal()) : bk.visit_date;
+    document.getElementById("rsError").style.display = "none";
+    document.getElementById("rescheduleModal").classList.add("is-open");
+    refreshRescheduleSlots();
+  }
+
+  function closeRescheduleModal() {
+    document.getElementById("rescheduleModal").classList.remove("is-open");
+    state.rescheduleTarget = null;
+  }
+
+  async function exportMonthCsv() {
+    const month = state.date.slice(0, 7);
+    try {
+      const data = await api(`/api/admin/export?month=${encodeURIComponent(month)}`);
+      const rows = data.bookings || [];
+      const payLabels = { unpaid: "Не оплачено", cash: "Готівка", card: "Карта" };
+      const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+
+      const lines = [
+        ["Код", "Дата", "Час", "Пацієнт", "Дата народження", "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума (грн)", "Примітка"].map(csvEsc).join(";"),
+      ];
+
+      let totalCash = 0;
+      let totalCard = 0;
+      for (const b of rows) {
+        const active = b.status !== "cancelled" && b.status !== "no_show";
+        if (active && b.payment_status === "cash") totalCash += Number(b.paid_amount || 0);
+        if (active && b.payment_status === "card") totalCard += Number(b.paid_amount || 0);
+        lines.push(
+          [
+            b.code,
+            b.visit_date,
+            b.visit_time,
+            b.patient_name,
+            fmtDob(b.birth_date, b.age),
+            b.patient_phone,
+            b.service_name,
+            b.source === "phone" ? "Телефон" : "Сайт",
+            STATUS_LABELS[b.status] || b.status,
+            payLabels[b.payment_status] || b.payment_status,
+            b.paid_amount || 0,
+            b.notes || "",
+          ]
+            .map(csvEsc)
+            .join(";")
+        );
+      }
+
+      const skakunTotal = Number(data.skakun_total || 0);
+      const gross = totalCash + totalCard;
+      lines.push("");
+      lines.push([csvEsc("ПІДСУМОК ЗА МІСЯЦЬ"), csvEsc(month), "", "", "", "", "", "", "", csvEsc("Готівка"), totalCash, ""].join(";"));
+      lines.push(["", "", "", "", "", "", "", "", "", csvEsc("Карта"), totalCard, ""].join(";"));
+      lines.push(["", "", "", "", "", "", "", "", "", csvEsc("РАЗОМ ОПЛАЧЕНО"), gross, ""].join(";"));
+      lines.push(["", "", "", "", "", "", "", "", "", csvEsc("Розшифровка Холтерів (Скакун О. З.)"), skakunTotal, ""].join(";"));
+      lines.push(["", "", "", "", "", "", "", "", "", csvEsc("ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ"), gross - skakunTotal, ""].join(";"));
+
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ehopuls-zvit-${month}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Звіт за ${month} завантажено!`);
+    } catch (ex) {
+      toast("Помилка експорту: " + ex.message);
+    }
+  }
+
+  async function loadSettings() {
+    const s = await api("/api/admin/settings");
+    document.getElementById("tgEnabled").checked = Boolean(s.telegram_enabled);
+    document.getElementById("tgToken").value = s.telegram_bot_token || "";
+    document.getElementById("tgChatId").value = s.telegram_chat_id || "";
+    document.getElementById("wdStart").value = s.weekday_start || "12:00";
+    document.getElementById("wdEnd").value = s.weekday_end || "17:00";
+    document.getElementById("saturdayOpen").checked = Boolean(s.saturday_open);
+    document.getElementById("sundayOpen").checked = Boolean(s.sunday_open);
+  }
+
+  function shiftDate(days) {
+    const [y, m, d] = state.date.split("-").map(Number);
+    const dt = new Date(y, m - 1, d + days);
+    state.date = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    document.getElementById("datePicker").value = state.date;
+    loadDashboard();
+  }
+
+  /* ─── Bind Events ─── */
+  function init() {
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("loginError");
+      err.style.display = "none";
+      try {
+        const res = await api("/api/admin/login", {
+          method: "POST",
+          body: JSON.stringify({ password: document.getElementById("adminPassword").value }),
+        });
+        state.token = res.token;
+        localStorage.setItem("ehopuls_admin_token", res.token);
+        enterApp();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+    document.getElementById("openNewBookingBtn").addEventListener("click", () => openPhoneModal());
+    document.getElementById("openUnplannedBtn").addEventListener("click", () => openPhoneModal({ unplanned: true }));
+    document.getElementById("closeModalBtn").addEventListener("click", closePhoneModal);
+    document.getElementById("cancelModalBtn").addEventListener("click", closePhoneModal);
+    document.getElementById("newBookingModal").addEventListener("click", (e) => {
+      if (e.target.id === "newBookingModal") closePhoneModal();
+    });
+
+    document.getElementById("prevDayBtn").addEventListener("click", () => shiftDate(-1));
+    document.getElementById("nextDayBtn").addEventListener("click", () => shiftDate(1));
+    document.getElementById("yesterdayBtn")?.addEventListener("click", () => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      state.date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      document.getElementById("datePicker").value = state.date;
+      loadDashboard();
+    });
+    document.getElementById("todayBtn").addEventListener("click", () => {
+      state.date = todayIsoLocal();
+      document.getElementById("datePicker").value = state.date;
+      loadDashboard();
+    });
+    document.getElementById("sendTomorrowRemindersBtn")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/admin/send-reminders-digest", {
+          method: "POST",
+          body: JSON.stringify({ date: state.date }),
+        });
+        if (res.count === 0) toast(res.message || `На ${res.date} записів немає`);
+        else toast(`Список на ${res.date} (${res.count} пац.) надіслано в Telegram!`);
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+    document.getElementById("datePicker").addEventListener("change", (e) => {
+      if (e.target.value) {
+        state.date = e.target.value;
+        loadDashboard();
+      }
+    });
+
+    let searchTimer = null;
+    document.getElementById("patientSearch").addEventListener("input", (e) => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.searchQuery = e.target.value.trim();
+        loadDashboard();
+      }, 280);
+    });
+
+    document.getElementById("exportCsvBtn").addEventListener("click", exportMonthCsv);
+    document.getElementById("exportYearCsvBtn").addEventListener("click", exportClinicYearCsv);
+
+    document.getElementById("closeRescheduleBtn").addEventListener("click", closeRescheduleModal);
+    document.getElementById("cancelRescheduleBtn").addEventListener("click", closeRescheduleModal);
+    document.getElementById("rescheduleModal").addEventListener("click", (e) => {
+      if (e.target.id === "rescheduleModal") closeRescheduleModal();
+    });
+    document.getElementById("rsDate").addEventListener("change", refreshRescheduleSlots);
+    document.getElementById("rescheduleForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("rsError");
+      err.style.display = "none";
+      const bk = state.rescheduleTarget;
+      const newDate = document.getElementById("rsDate").value;
+      const newTime = document.getElementById("rsTime").value;
+      if (!bk || !newDate || !newTime) {
+        err.textContent = "Оберіть нову дату та час";
+        err.style.display = "block";
+        return;
+      }
+      try {
+        await api(`/api/admin/bookings/${bk.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ visit_date: newDate, visit_time: newTime }),
+        });
+        closeRescheduleModal();
+        state.date = newDate;
+        document.getElementById("datePicker").value = newDate;
+        toast(`Запис перенесено на ${newDate} о ${newTime}!`);
+        loadDashboard();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+      }
+    });
+
+    document.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        state.range = btn.dataset.range;
+        loadDashboard();
+      });
+    });
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab;
+        state.activeTab = tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
+        ["schedule", "finance", "holter", "callbacks", "blocks", "content", "settings"].forEach((id) => {
+          document.getElementById(`tab-${id}`).style.display = id === tab ? "block" : "none";
+        });
+        if (tab === "holter") loadHolter();
+        if (tab === "finance") loadFinance();
+      });
+    });
+
+    document.querySelectorAll(".js-fin-preset").forEach((btn) => {
+      btn.addEventListener("click", () => applyFinancePreset(btn.dataset.preset));
+    });
+    document.getElementById("finApplyBtn")?.addEventListener("click", () => {
+      state.finFrom = document.getElementById("finFrom").value || state.finFrom;
+      state.finTo = document.getElementById("finTo").value || state.finTo;
+      document.querySelectorAll(".js-fin-preset").forEach((b) => {
+        b.classList.remove("btn--primary");
+        b.classList.add("btn--outline");
+      });
+      loadFinance();
+    });
+    document.getElementById("exportFinanceCsvBtn")?.addEventListener("click", exportFinanceCsv);
+
+    document.getElementById("prevHolterMonthBtn").addEventListener("click", () => shiftHolterMonth(-1));
+    document.getElementById("nextHolterMonthBtn").addEventListener("click", () => shiftHolterMonth(1));
+    document.getElementById("holterMonthPicker").addEventListener("change", (e) => {
+      if (e.target.value) {
+        state.holterMonth = e.target.value;
+        loadHolter();
+      }
+    });
+    document.getElementById("exportHolterCsvBtn").addEventListener("click", exportHolterCsv);
+    document.getElementById("exportHolterYearCsvBtn").addEventListener("click", exportHolterYearCsv);
+    document.getElementById("markMonthHolterPaidBtn").addEventListener("click", async () => {
+      if (!confirm(`Позначити всі розшифровки за ${state.holterMonth} (де вказано суму) як виплачені Скакуну О. З.?`)) return;
+      await api("/api/admin/holter", {
+        method: "POST",
+        body: JSON.stringify({ action: "mark_month_paid", month: state.holterMonth }),
+      });
+      toast("Усі розшифровки за місяць позначено виплаченими!");
+      loadHolter();
+    });
+
+    const closeHolterModal = () => document.getElementById("manualHolterModal").classList.remove("is-open");
+    document.getElementById("openManualHolterBtn").addEventListener("click", () => {
+      document.getElementById("manualHolterForm").reset();
+      document.getElementById("mhDate").value = todayIsoLocal();
+      document.getElementById("mhTotalPrice").value = 1800;
+      document.getElementById("mhError").style.display = "none";
+      document.getElementById("manualHolterModal").classList.add("is-open");
+    });
+    document.getElementById("closeHolterModalBtn").addEventListener("click", closeHolterModal);
+    document.getElementById("cancelHolterModalBtn").addEventListener("click", closeHolterModal);
+    document.getElementById("manualHolterModal").addEventListener("click", (e) => {
+      if (e.target.id === "manualHolterModal") closeHolterModal();
+    });
+    document.getElementById("manualHolterForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("mhError");
+      err.style.display = "none";
+      try {
+        const dtVal = document.getElementById("mhDate").value;
+        await api("/api/admin/holter", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "manual_add",
+            visit_date: dtVal,
+            patient_name: document.getElementById("mhPatient").value.trim(),
+            total_price: Number(document.getElementById("mhTotalPrice").value || 1800),
+            fee: Number(document.getElementById("mhFee").value || 0),
+            note: document.getElementById("mhNote").value.trim(),
+          }),
+        });
+        closeHolterModal();
+        state.holterMonth = dtVal.slice(0, 7);
+        document.getElementById("holterMonthPicker").value = state.holterMonth;
+        toast("Розшифровку додано в облік!");
+        loadHolter();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+      }
+    });
+
+    document.getElementById("phoneBookingForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("pbError");
+      err.style.display = "none";
+      const chosenDate = document.getElementById("pbDate").value;
+      const chosenTime = isUnplannedMode
+        ? document.getElementById("pbTimeCustom").value
+        : document.getElementById("pbTime").value;
+      const chosenSvcId = document.getElementById("pbService").value;
+      const chosenSvc = state.catalog?.services?.find((s) => s.id === chosenSvcId);
+      const prepCheck = document.getElementById("pbPrepConfirmed");
+      if (chosenSvc?.prep && prepCheck && !prepCheck.checked) {
+        err.textContent = "Позначте галочкою, що ви попередили пацієнта про правила підготовки до цієї процедури.";
+        err.style.display = "block";
+        return;
+      }
+      if (!chosenDate || !chosenTime) {
+        err.textContent = "Оберіть коректну дату та час";
+        err.style.display = "block";
+        return;
+      }
+      const rawNotes = document.getElementById("pbNotes").value.trim();
+      const notes = isUnplannedMode ? (rawNotes ? `⚡ Позапланово · ${rawNotes}` : "⚡ Позаплановий запис") : rawNotes;
+
+      try {
+        await api("/api/admin/bookings", {
+          method: "POST",
+          body: JSON.stringify({
+            patient_name: document.getElementById("pbName").value.trim(),
+            patient_phone: document.getElementById("pbPhone").value.trim(),
+            birth_date: document.getElementById("pbDob")?.value || "",
+            service_id: document.getElementById("pbService").value,
+            visit_date: chosenDate,
+            visit_time: chosenTime,
+            payment_status: document.getElementById("pbPayment").value,
+            notes,
+            unplanned: isUnplannedMode,
+            source: "phone",
+            status: "confirmed",
+          }),
+        });
+        if (activeCallbackId) {
+          await api(`/api/admin/callbacks/${activeCallbackId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "booked" }),
+          });
+          activeCallbackId = null;
+        }
+        closePhoneModal();
+        state.date = chosenDate;
+        document.getElementById("datePicker").value = chosenDate;
+        toast(isUnplannedMode ? "Позаплановий запис додано (і надіслано в TG)!" : "Запис додано в розклад і надіслано в Telegram!");
+        loadDashboard();
+        if (document.getElementById("pbService").value === "holter_12") loadHolter();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+      }
+    });
+
+    document.getElementById("blockForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await api("/api/admin/blocks", {
+        method: "POST",
+        body: JSON.stringify({
+          block_date: document.getElementById("blockDate").value,
+          block_time: document.getElementById("blockTime").value,
+          reason: document.getElementById("blockReason").value.trim(),
+        }),
+      });
+      document.getElementById("blockReason").value = "";
+      toast("Час заблоковано");
+      loadDashboard();
+    });
+
+    document.getElementById("contentForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const service_prices = {};
+      document.querySelectorAll(".js-svc-price").forEach((inp) => {
+        service_prices[inp.dataset.id] = Number(inp.value) || 0;
+      });
+      const res = await api("/api/admin/content", {
+        method: "POST",
+        body: JSON.stringify({
+          clinic: {
+            work_hours: document.getElementById("edHours").value.trim(),
+            equipment: document.getElementById("edEquipment").value.trim(),
+          },
+          doctors: {
+            marta: {
+              bio: document.getElementById("edMartaBio").value.trim(),
+              extra_note: document.getElementById("edMartaExtra").value.trim(),
+            },
+            oleksiy: {
+              bio: document.getElementById("edOleksiyBio").value.trim(),
+            },
+            diana: {
+              bio: document.getElementById("edDianaBio")?.value.trim() || "",
+            },
+          },
+          service_prices,
+        }),
+      });
+      state.catalog = res.catalog;
+      populateModalCatalog();
+      toast("Зміни збережено та оновлено на сайті!");
+    });
+
+    document.getElementById("uploadGalleryInput").addEventListener("change", (e) => uploadPhoto(e.target, "gallery"));
+    document.getElementById("uploadMartaInput").addEventListener("change", (e) => uploadPhoto(e.target, "marta"));
+    document.getElementById("uploadOleksiyInput").addEventListener("change", (e) => uploadPhoto(e.target, "oleksiy"));
+    document.getElementById("uploadDianaInput")?.addEventListener("change", (e) => uploadPhoto(e.target, "diana"));
+
+    document.getElementById("settingsForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/admin/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            telegram_enabled: document.getElementById("tgEnabled").checked,
+            telegram_bot_token: document.getElementById("tgToken").value.trim(),
+            telegram_chat_id: document.getElementById("tgChatId").value.trim(),
+            weekday_start: document.getElementById("wdStart").value,
+            weekday_end: document.getElementById("wdEnd").value,
+            saturday_open: document.getElementById("saturdayOpen").checked,
+            sunday_open: document.getElementById("sundayOpen").checked,
+            new_password: document.getElementById("newPassword").value.trim(),
+          }),
+        });
+        document.getElementById("newPassword").value = "";
+        state.catalog = await fetch("/api/catalog").then((r) => r.json());
+        populateContentEditor();
+        populateBlockTimeOptions();
+        loadDashboard();
+        toast("Налаштування та графік календаря збережено!");
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+
+    document.getElementById("testTgBtn").addEventListener("click", async () => {
+      try {
+        await api("/api/admin/telegram-test", {
+          method: "POST",
+          body: JSON.stringify({
+            telegram_bot_token: document.getElementById("tgToken").value.trim(),
+            telegram_chat_id: document.getElementById("tgChatId").value.trim(),
+          }),
+        });
+        toast("Тестове повідомлення надіслано в Telegram!");
+      } catch (ex) {
+        toast(ex.message);
+      }
+    });
+
+    if (state.token) {
+      enterApp().catch(() => logout());
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

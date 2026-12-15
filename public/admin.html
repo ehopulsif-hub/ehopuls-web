@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Адмін-панель · ЕХО ПУЛЬС</title>
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261215" />
+</head>
+<body>
+
+  <!-- ─── Login Screen ─── -->
+  <div class="login-shell" id="loginView">
+    <div class="login-card">
+      <h1 class="login-brand">ЕХО ПУЛЬС</h1>
+      <p class="login-sub">Єдиний розклад кабінету: онлайн-записи, дзвінки та облік оплат</p>
+
+      <form id="loginForm">
+        <div class="form-row">
+          <label class="label" for="adminPassword">Пароль доступу</label>
+          <input id="adminPassword" type="password" class="input" placeholder="Введіть пароль" required autofocus />
+        </div>
+        <div id="loginError" style="color:var(--pulse);font-size:0.84rem;margin-bottom:10px;display:none;"></div>
+        <button type="submit" class="btn btn--primary" style="width:100%;">Увійти в кабінет →</button>
+      </form>
+
+      <p style="margin:18px 0 0;font-size:0.8rem;color:var(--ink-muted);text-align:center;">
+        <a href="/" style="color:var(--ink);text-decoration:underline;">← Повернутись на сайт</a>
+      </p>
+    </div>
+  </div>
+
+  <!-- ─── Admin App ─── -->
+  <div id="appView" style="display:none;">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <strong>ЕХО ПУЛЬС</strong>
+          <span class="topbar-badge">Кабінет керування</span>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn--ivory" id="openNewBookingBtn">+ Запис по телефону</button>
+          <a href="/" class="btn btn--ghost-light btn--sm" target="_blank">Сайт ↗</a>
+          <button type="button" class="btn btn--ghost-light btn--sm" id="logoutBtn">Вийти</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Записи за обраний день</div>
+          <div class="kpi-val tabular" id="kpiDayCount">0</div>
+          <div class="kpi-sub" id="kpiDaySource">Сайт: 0 · Дзвінки: 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Оплачено за день</div>
+          <div class="kpi-val tabular" id="kpiDayPaid">0 ₴</div>
+          <div class="kpi-sub" id="kpiDaySplit">Готівка: 0 ₴ · Карта: 0 ₴</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Очікується оплат (день)</div>
+          <div class="kpi-val tabular" id="kpiDayUnpaid">0 ₴</div>
+          <div class="kpi-sub">Неоплачені активні записи</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Виручка за місяць</div>
+          <div class="kpi-val tabular" id="kpiMonthPaid">0 ₴</div>
+          <div class="kpi-sub" id="kpiMonthSplit">Готівка: 0 ₴ · Карта: 0 ₴</div>
+          <div class="kpi-sub" id="kpiMonthNet" style="color:var(--ok);font-weight:600;margin-top:2px;"></div>
+        </div>
+      </section>
+
+      <!-- Tabs -->
+      <nav class="tabs">
+        <button type="button" class="tab-btn is-active" data-tab="schedule">📅 Розклад і оплати</button>
+        <button type="button" class="tab-btn" data-tab="finance">💰 Фінанси</button>
+        <button type="button" class="tab-btn" data-tab="holter">
+          🫀 Холтер · Скакун
+          <span class="badge-count" id="holterBadge" style="display:none;">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="callbacks">
+          📞 Запити на дзвінок
+          <span class="badge-count" id="cbBadge" style="display:none;">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="blocks">🚫 Вихідні та блокування</button>
+        <button type="button" class="tab-btn" data-tab="content">✏️ Редагувати сайт і фото</button>
+        <button type="button" class="tab-btn" data-tab="settings">⚙️ Налаштування</button>
+      </nav>
+
+      <!-- TAB 1: Schedule & Payments -->
+      <section id="tab-schedule">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button type="button" class="btn btn--outline btn--sm" id="prevDayBtn">←</button>
+            <input type="date" id="datePicker" class="input" style="width:auto;padding:7px 12px;" />
+            <button type="button" class="btn btn--outline btn--sm" id="nextDayBtn">→</button>
+            <button type="button" class="btn btn--outline btn--sm" id="yesterdayBtn">Вчора</button>
+            <button type="button" class="btn btn--outline btn--sm" id="todayBtn">Сьогодні</button>
+          </div>
+
+          <div class="toolbar-group">
+            <input type="search" id="patientSearch" class="input" placeholder="🔍 Пошук пацієнта (ПІБ або тел.)" style="width:220px;padding:7px 12px;font-size:0.84rem;" />
+            <div class="seg-group">
+              <button type="button" class="seg-btn is-active" data-range="day">День</button>
+              <button type="button" class="seg-btn" data-range="week">Тиждень</button>
+              <button type="button" class="seg-btn" data-range="unpaid" id="unpaidFilterBtn">Не закриті</button>
+              <button type="button" class="seg-btn" data-range="all">Усі</button>
+            </div>
+            <button type="button" class="btn btn--outline btn--sm" id="openUnplannedBtn" title="Запис у вихідний день, неробочу годину або заднім числом">⚡ Позаплановий</button>
+            <button type="button" class="btn btn--outline btn--sm" id="sendTomorrowRemindersBtn" title="Надіслати в Telegram список пацієнтів на обрану в календарі дату">🔔 Список дня в TG</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportCsvBtn" title="Завантажити звіт за обраний місяць в Excel">📥 Місяць</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportYearCsvBtn" title="Помісячний річний звіт каси та всіх візитів у Excel">📊 Рік</button>
+          </div>
+        </div>
+
+        <!-- Visual 14-day Color Calendar & Interactive Day Slots -->
+        <div class="cal-box" id="visualCalendarBox">
+          <div class="cal-head">
+            <span class="cal-title">Календар на 2 тижні — оберіть день</span>
+            <div class="cal-legend">
+              <span><span class="legend-dot" style="background:var(--ok);"></span>Вільно</span>
+              <span><span class="legend-dot" style="background:var(--pulse);"></span>Є записи</span>
+              <span><span class="legend-dot" style="background:var(--warn);"></span>Закрито</span>
+            </div>
+          </div>
+          <div class="cal-strip" id="adminCalStrip"></div>
+
+          <div class="cal-head" style="margin-top:4px;">
+            <span class="cal-title" id="daySlotsHeading">Години прийому</span>
+            <button type="button" class="btn btn--outline btn--sm" id="toggleFullDayBlockBtn" style="display:none;"></button>
+          </div>
+          <div class="day-slots-grid" id="adminDaySlots"></div>
+        </div>
+
+        <div class="cards-list" id="bookingsList"></div>
+      </section>
+
+      <!-- TAB 1.2: On-Screen Finance & Period Accounting -->
+      <section id="tab-finance" style="display:none;">
+        <div class="toolbar">
+          <div class="fin-presets">
+            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="today">Сьогодні</button>
+            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="yesterday">Вчора</button>
+            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="week">Останні 7 днів</button>
+            <button type="button" class="btn btn--primary btn--sm js-fin-preset" data-preset="this_month">Цей місяць</button>
+            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="last_month">Минулий місяць</button>
+            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="year">Цей рік</button>
+          </div>
+          <div class="toolbar-group">
+            <input type="date" id="finFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
+            <span style="color:var(--ink-muted);">—</span>
+            <input type="date" id="finTo" class="input tabular" style="width:auto;padding:7px 10px;" />
+            <button type="button" class="btn btn--outline btn--sm" id="finApplyBtn">Показати</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportFinanceCsvBtn">📥 Скачати період (Excel)</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom:20px;">
+          <div class="kpi-card">
+            <div class="kpi-label">Виручка за період</div>
+            <div class="kpi-val tabular" id="finPaid">0 ₴</div>
+            <div class="kpi-sub" id="finSplit">Готівка: 0 ₴ · Карта: 0 ₴</div>
+            <div class="kpi-sub" id="finUnpaid" style="color:var(--warn);">Очікується: 0 ₴</div>
+          </div>
+          <div class="kpi-card" style="border-color:rgba(156,43,60,0.35);background:rgba(156,43,60,0.03);">
+            <div class="kpi-label" style="color:var(--pulse);">Скакуну за Холтери</div>
+            <div class="kpi-val tabular" id="finSkakun" style="color:var(--pulse);">0 ₴</div>
+            <div class="kpi-sub" id="finSkakunSplit">Холтерів: 0 · До виплати: 0 ₴</div>
+          </div>
+          <div class="kpi-card" style="border-color:rgba(31,107,78,0.4);background:rgba(31,107,78,0.04);">
+            <div class="kpi-label" style="color:var(--ok);">Чистий залишок кабінету</div>
+            <div class="kpi-val tabular" id="finNet" style="color:var(--ok);">0 ₴</div>
+            <div class="kpi-sub">Виручка мінус розшифровка Холтерів</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Активних візитів</div>
+            <div class="kpi-val tabular" id="finCount">0</div>
+            <div class="kpi-sub" id="finSource">Сайт: 0 · Дзвінки: 0</div>
+          </div>
+        </div>
+
+        <div class="fin-grid">
+          <div class="panel">
+            <h3>Каса по днях</h3>
+            <div id="finByDateWrap"></div>
+          </div>
+          <div class="panel">
+            <h3>По послугах за період</h3>
+            <div id="finByServiceWrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 1.5: Holter Payouts (Skakun O. Z.) -->
+      <section id="tab-holter" style="display:none;">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button type="button" class="btn btn--outline btn--sm" id="prevHolterMonthBtn">←</button>
+            <input type="month" id="holterMonthPicker" class="input tabular" style="width:auto;padding:7px 12px;" />
+            <button type="button" class="btn btn--outline btn--sm" id="nextHolterMonthBtn">→</button>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn--primary btn--sm" id="openManualHolterBtn">+ Додати розшифровку</button>
+            <button type="button" class="btn btn--outline btn--sm" id="markMonthHolterPaidBtn">✓ Позначити все виплаченим</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportHolterCsvBtn">📥 Місяць (Excel)</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportHolterYearCsvBtn">📊 Рік (Скакун)</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom:18px;">
+          <div class="kpi-card">
+            <div class="kpi-label">Холтерів за місяць</div>
+            <div class="kpi-val tabular" id="hkCount">0</div>
+            <div class="kpi-sub">Скакун Олексій Зеновійович</div>
+          </div>
+          <div class="kpi-card" style="border-color:rgba(156,43,60,0.4);background:rgba(156,43,60,0.03);">
+            <div class="kpi-label" style="color:var(--pulse);">До виплати Скакуну</div>
+            <div class="kpi-val tabular" id="hkUnpaid" style="color:var(--pulse);">0 ₴</div>
+            <div class="kpi-sub">Залишилось віддати за місяць</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Вже виплачено</div>
+            <div class="kpi-val tabular" id="hkPaid" style="color:var(--ok);">0 ₴</div>
+            <div class="kpi-sub">Оплачені розшифровки</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Разом нараховано</div>
+            <div class="kpi-val tabular" id="hkTotal">0 ₴</div>
+            <div class="kpi-sub" id="hkClinicSum">Із загальної каси Холтерів: 0 ₴</div>
+          </div>
+        </div>
+
+        <div class="cards-list" id="holterList"></div>
+      </section>
+
+      <!-- TAB 2: Callbacks -->
+      <section id="tab-callbacks" style="display:none;">
+        <div style="margin-bottom:14px;padding:12px 16px;border-radius:12px;background:var(--warn-soft);border:1px solid rgba(180,104,20,0.22);font-size:0.83rem;color:var(--ink-soft);line-height:1.5;">
+          <strong style="color:var(--warn);">⚠️ Пам’ятка при дзвінку:</strong> якщо пацієнт записується на
+          <strong>ЧСЕХО</strong> — попередьте бути <em>строго натщесерце (6 год не їсти, 2 год не пити)</em>;
+          на <strong>Холтер ЕКГ</strong> — <em>душ і вільна бавовняна футболка</em>;
+          на <strong>Холестерин</strong> — <em>4–6 год без жирної їжі</em>.
+        </div>
+        <div class="cards-list" id="callbacksList"></div>
+      </section>
+
+      <!-- TAB 3: Blocks -->
+      <section id="tab-blocks" style="display:none;">
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>Закрити день або годину для онлайн-запису</h3>
+            <p style="font-size:0.86rem;color:var(--ink-soft);margin-top:0;">
+              Корисно, якщо лікар у відпустці, на конференції або потрібно зарезервувати вікно.
+            </p>
+            <form id="blockForm">
+              <div class="form-grid-2 form-row">
+                <div>
+                  <label class="label">Дата</label>
+                  <input type="date" id="blockDate" class="input" required />
+                </div>
+                <div>
+                  <label class="label">Час</label>
+                  <select id="blockTime" class="select tabular">
+                    <option value="ALL">Весь день</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="label">Причина (необов’язково)</label>
+                <input type="text" id="blockReason" class="input" placeholder="Наприклад, вихідний або конференція" />
+              </div>
+              <button type="submit" class="btn btn--primary">Заблокувати час</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>Активні блокування</h3>
+            <div id="blocksList" class="cards-list" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Site Content, Prices & Photos Editor -->
+      <section id="tab-content" style="display:none;">
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>Інформація про лікарів, графік і ціни</h3>
+            <p style="font-size:0.85rem;color:var(--ink-soft);margin-top:0;">
+              Будь-які зміни тут миттєво оновлюються на головному сайті — без редагування коду.
+            </p>
+            <form id="contentForm">
+              <div class="form-row">
+                <label class="label">Графік роботи кабінету</label>
+                <input type="text" id="edHours" class="input" />
+              </div>
+              <div class="form-row">
+                <label class="label">Апарат УЗД / обладнання (показується на першому екрані)</label>
+                <input type="text" id="edEquipment" class="input" placeholder="Наприклад, GE Vivid / Philips EPIQ" />
+              </div>
+
+              <div class="form-row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line);">
+                <label class="label">Гудзенко Марта Олегівна — коротко про лікаря</label>
+                <textarea id="edMartaBio" class="textarea" rows="3"></textarea>
+              </div>
+              <div class="form-row">
+                <label class="label">Додаткова інформація про Марту Олегівну (стаж, освіта, категорія, курси)</label>
+                <input type="text" id="edMartaExtra" class="input" placeholder="Наприклад: Стаж 12 років · Вища категорія · Член асоціації кардіологів" />
+              </div>
+
+              <div class="form-row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line);">
+                <label class="label">Скакун Олексій Зеновійович — опис</label>
+                <textarea id="edOleksiyBio" class="textarea" rows="2"></textarea>
+              </div>
+
+              <div class="form-row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line);">
+                <label class="label">Хмелівська Діана Романівна — опис</label>
+                <textarea id="edDianaBio" class="textarea" rows="3"></textarea>
+              </div>
+
+              <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line);">
+                <label class="label" style="margin-bottom:10px;">Ціни на послуги (грн)</label>
+                <div id="edPricesGrid" style="display:grid;grid-template-columns:1fr 110px;gap:8px 12px;align-items:center;"></div>
+              </div>
+
+              <button type="submit" class="btn btn--primary" style="margin-top:18px;">Зберегти зміни на сайті</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>Фото кабінету та лікарів</h3>
+            <p style="font-size:0.85rem;color:var(--ink-soft);margin-top:0;">
+              Завантажте реальні фото кабінету чи апарату УЗД — на сайті автоматично з’явиться галерея «Фото кабінету».
+            </p>
+
+            <div class="form-row">
+              <label class="label">Додати фото кабінету або апарату УЗД</label>
+              <input type="file" id="uploadGalleryInput" accept="image/*" class="input" />
+            </div>
+
+            <div id="adminGalleryPreview" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:18px;"></div>
+
+            <div class="form-row" style="padding-top:14px;border-top:1px solid var(--line);">
+              <label class="label">Оновити фото Марти Олегівни</label>
+              <input type="file" id="uploadMartaInput" accept="image/*" class="input" />
+            </div>
+            <div class="form-row">
+              <label class="label">Оновити фото Олексія Зеновійовича</label>
+              <input type="file" id="uploadOleksiyInput" accept="image/*" class="input" />
+            </div>
+            <div class="form-row">
+              <label class="label">Оновити фото Діани Романівни</label>
+              <input type="file" id="uploadDianaInput" accept="image/*" class="input" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Telegram & Settings -->
+      <section id="tab-settings" style="display:none;">
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>Сповіщення в Telegram</h3>
+            <div class="help-box">
+              <strong>Як підключити за 2 хвилини (безкоштовно):</strong>
+              <ol>
+                <li>Відкрийте в Telegram бота <strong>@BotFather</strong> → команда <code>/newbot</code> → отримайте <strong>Bot Token</strong>.</li>
+                <li>Натисніть <code>Start</code> у своєму новому боті, а свій <strong>Chat ID</strong> дізнайтесь через <strong>@userinfobot</strong>.</li>
+                <li>Вставте дані нижче, увімкніть сповіщення та натисніть «Перевірити».</li>
+              </ol>
+            </div>
+            <form id="settingsForm">
+              <div class="form-row">
+                <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:0.9rem;">
+                  <input type="checkbox" id="tgEnabled" />
+                  Надсилати сповіщення про нові записи та запити на дзвінок
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="label">Telegram Bot Token</label>
+                <input type="text" id="tgToken" class="input" placeholder="1234567890:AAH..." />
+              </div>
+              <div class="form-row">
+                <label class="label">Telegram Chat ID</label>
+                <input type="text" id="tgChatId" class="input tabular" placeholder="Наприклад, 458921033" />
+              </div>
+
+              <div class="form-row" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);">
+                <h4 style="margin:0 0 10px;font-size:0.95rem;">Графік календаря онлайн-запису</h4>
+                <div class="form-grid-2 form-row">
+                  <div>
+                    <label class="label">Пн–Пт: початок прийому</label>
+                    <select id="wdStart" class="select tabular">
+                      <option value="08:00">08:00</option><option value="08:30">08:30</option>
+                      <option value="09:00">09:00</option><option value="09:30">09:30</option>
+                      <option value="10:00">10:00</option><option value="10:30">10:30</option>
+                      <option value="11:00">11:00</option><option value="11:30">11:30</option>
+                      <option value="12:00" selected>12:00</option><option value="12:30">12:30</option>
+                      <option value="13:00">13:00</option><option value="14:00">14:00</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="label">Пн–Пт: кінець прийому</label>
+                    <select id="wdEnd" class="select tabular">
+                      <option value="15:00">15:00</option><option value="15:30">15:30</option>
+                      <option value="16:00">16:00</option><option value="16:30">16:30</option>
+                      <option value="17:00" selected>17:00</option><option value="17:30">17:30</option>
+                      <option value="18:00">18:00</option><option value="18:30">18:30</option>
+                      <option value="19:00">19:00</option><option value="20:00">20:00</option>
+                    </select>
+                  </div>
+                </div>
+                <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:0.88rem;margin-bottom:8px;">
+                  <input type="checkbox" id="saturdayOpen" />
+                  Відкрити запис у суботу (09:00–14:00)
+                </label>
+                <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:0.88rem;">
+                  <input type="checkbox" id="sundayOpen" />
+                  Відкрити запис у неділю (09:00–14:00)
+                </label>
+                <p style="margin:8px 0 0;font-size:0.78rem;color:var(--ink-muted);">
+                  Зміна цих годин одразу оновлює і календар вільних слотів, і текст графіка на сайті.
+                </p>
+              </div>
+
+              <div class="form-row">
+                <label class="label">Змінити пароль адмін-панелі (залиште порожнім, щоб не змінювати)</label>
+                <input type="password" id="newPassword" class="input" placeholder="Новий пароль" />
+              </div>
+
+              <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
+                <button type="submit" class="btn btn--primary">Зберегти налаштування</button>
+                <button type="button" class="btn btn--outline" id="testTgBtn">Надіслати тестове в Telegram</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>Підказка по роботі кабінету</h3>
+            <p style="font-size:0.88rem;color:var(--ink-soft);">
+              Усі записи — як з сайту, так і внесені вами по телефону — зберігаються в одній локальній базі даних <code>web/data/ehopuls.db</code>.
+            </p>
+            <ul style="font-size:0.86rem;color:var(--ink-soft);padding-left:18px;">
+              <li style="margin-bottom:8px;"><strong>Коли пацієнт дзвонить:</strong> натисніть <em>«+ Запис по телефону»</em> у верхньому меню — зайнята година одразу зникне на сайті.</li>
+              <li style="margin-bottom:8px;"><strong>Коли пацієнт оплатив:</strong> натисніть <em>«Готівка»</em> або <em>«Карта»</em> прямо на картці запису — каса за день і місяць перерахується автоматично.</li>
+              <li><strong>ЧСЕХО (60 хв):</strong> автоматично бронює дві суміжні 30-хвилинні години у розкладі Марти Олегівни.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ─── Modal: Fast Phone Booking & Unplanned Mode ─── -->
+  <div class="modal-backdrop" id="newBookingModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="pbModalTitle">Новий запис (по телефону)</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeModalBtn">✕</button>
+      </div>
+      <div id="pbUnplannedBanner" style="display:none;margin:-6px 0 14px;padding:10px 12px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-size:0.82rem;font-weight:600;">
+        ⚡ Позаплановий режим: можна обрати вихідний день, будь-яку годину (08:00–21:00) або внести візит заднім числом.
+      </div>
+      <form id="phoneBookingForm">
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Ім’я та прізвище пацієнта *</label>
+            <input type="text" id="pbName" class="input" placeholder="ПІБ пацієнта" required />
+          </div>
+          <div>
+            <label class="label">Телефон *</label>
+            <input type="tel" id="pbPhone" class="input tabular" placeholder="+380..." required />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="label">Послуга *</label>
+          <select id="pbService" class="select" required></select>
+          <div id="pbDurationHint" style="font-size:0.78rem;color:var(--ink-soft);margin-top:5px;"></div>
+          <div id="pbPrepBox" style="display:none;margin-top:10px;padding:11px 13px;border-radius:10px;background:var(--warn-soft);border:1px solid rgba(180,104,20,0.3);font-size:0.82rem;color:var(--ink);">
+            <div style="font-weight:700;color:var(--warn);margin-bottom:4px;">⚠️ Потрібна підготовка пацієнта</div>
+            <div id="pbPrepText" style="line-height:1.45;margin-bottom:8px;"></div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--ink);">
+              <input type="checkbox" id="pbPrepConfirmed" />
+              Я повідомив(ла) пацієнта про правила підготовки
+            </label>
+          </div>
+        </div>
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Дата *</label>
+            <input type="date" id="pbDate" class="input" required />
+          </div>
+          <div>
+            <label class="label">Час *</label>
+            <select id="pbTime" class="select tabular"></select>
+            <input type="time" id="pbTimeCustom" class="input tabular" value="10:00" style="display:none;" />
+          </div>
+        </div>
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Оплата</label>
+            <select id="pbPayment" class="select">
+              <option value="unpaid">Оплата при візиті</option>
+              <option value="cash">Вже оплачено (Готівка)</option>
+              <option value="card">Вже оплачено (Карта / термінал)</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">Дата народження (необов’язково)</label>
+            <input type="date" id="pbDob" class="input tabular" max="2026-12-31" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="label">Примітка (направлення, підготовка тощо)</label>
+          <input type="text" id="pbNotes" class="input" placeholder="Наприклад, попереджено про підготовку натщесерце" />
+        </div>
+        <div id="pbError" style="color:var(--pulse);font-size:0.84rem;margin-bottom:10px;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button type="button" class="btn btn--outline" id="cancelModalBtn">Скасувати</button>
+          <button type="submit" class="btn btn--primary" id="pbSubmitBtn">Зберегти запис</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ─── Modal: Manual Holter Entry (Skakun) ─── -->
+  <div class="modal-backdrop" id="manualHolterModal">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-head">
+        <h2>Додати розшифровку Холтера</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeHolterModalBtn">✕</button>
+      </div>
+      <p style="margin:-6px 0 14px;font-size:0.84rem;color:var(--ink-soft);">
+        Записи на «Холтер ЕКГ» із розкладу підтягуються сюди автоматично. Ця форма потрібна, якщо потрібно додати розшифровку вручну.
+      </p>
+      <form id="manualHolterForm">
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Дата *</label>
+            <input type="date" id="mhDate" class="input" required />
+          </div>
+          <div>
+            <label class="label">ПІБ пацієнта *</label>
+            <input type="text" id="mhPatient" class="input" placeholder="Іваненко Петро" required />
+          </div>
+        </div>
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Вартість Холтера (грн)</label>
+            <input type="number" id="mhTotalPrice" class="input tabular" value="1800" min="0" step="50" />
+          </div>
+          <div>
+            <label class="label">Сума Скакуну за розшифровку (грн) *</label>
+            <input type="number" id="mhFee" class="input tabular" placeholder="Наприклад, 800" min="0" step="50" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="label">Примітка (1 доба / 2 доби тощо)</label>
+          <input type="text" id="mhNote" class="input" placeholder="Наприклад, 1 доба або 2 доби" />
+        </div>
+        <div id="mhError" style="color:var(--pulse);font-size:0.84rem;margin-bottom:10px;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button type="button" class="btn btn--outline" id="cancelHolterModalBtn">Скасувати</button>
+          <button type="submit" class="btn btn--primary">Додати в облік</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ─── Modal: Reschedule Booking ─── -->
+  <div class="modal-backdrop" id="rescheduleModal">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-head">
+        <h2>Перенести запис</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeRescheduleBtn">✕</button>
+      </div>
+      <p id="rescheduleSummary" style="margin:0 0 16px;font-size:0.88rem;color:var(--ink-soft);"></p>
+      <form id="rescheduleForm">
+        <div class="form-grid-2 form-row">
+          <div>
+            <label class="label">Нова дата *</label>
+            <input type="date" id="rsDate" class="input" required />
+          </div>
+          <div>
+            <label class="label">Новий час *</label>
+            <select id="rsTime" class="select tabular" required></select>
+          </div>
+        </div>
+        <div id="rsError" style="color:var(--pulse);font-size:0.84rem;margin-bottom:10px;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button type="button" class="btn btn--outline" id="cancelRescheduleBtn">Скасувати</button>
+          <button type="submit" class="btn btn--primary">Зберегти новий час</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/static/js/admin.js?v=20261215"></script>
+</body>
+</html>
