@@ -11,7 +11,9 @@
     holterData: null,
     finFrom: new Date().toISOString().slice(0, 7) + "-01",
     finTo: new Date().toISOString().slice(0, 10),
+    finYear: new Date().getFullYear(),
     finData: null,
+    lastRefreshAt: Date.now(),
     range: "day",
     searchQuery: "",
     activeTab: "schedule",
@@ -86,6 +88,8 @@
     document.getElementById("holterMonthPicker").value = state.holterMonth;
     document.getElementById("finFrom").value = state.finFrom;
     document.getElementById("finTo").value = state.finTo;
+    const finYearBtn = document.getElementById("finYearBtn");
+    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
 
     if (!state.catalog) {
       state.catalog = await fetch("/api/catalog").then((r) => r.json());
@@ -136,7 +140,7 @@
                   .map(
                     (d) => `
                   <tr>
-                    <td class="tabular"><strong>${esc(d.date)}</strong></td>
+                    <td class="tabular"><button type="button" class="fin-date-link js-fin-open-day" data-date="${esc(d.date)}" title="Відкрити цей день у Розкладі">${esc(d.date)}</button></td>
                     <td class="num">${d.count}</td>
                     <td class="num">${fmtMoney(d.cash)}</td>
                     <td class="num">${fmtMoney(d.card)}</td>
@@ -150,6 +154,16 @@
             </table>
           </div>
         `;
+        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.date = btn.dataset.date;
+            state.range = "day";
+            document.getElementById("datePicker").value = state.date;
+            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
+            loadDashboard();
+          });
+        });
       }
 
       const bySvcWrap = document.getElementById("finByServiceWrap");
@@ -183,6 +197,16 @@
             </table>
           </div>
         `;
+        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.date = btn.dataset.date;
+            state.range = "day";
+            document.getElementById("datePicker").value = state.date;
+            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
+            loadDashboard();
+          });
+        });
       }
     } catch (ex) {
       console.error("Finance load error:", ex);
@@ -213,12 +237,17 @@
       state.finFrom = fmt(firstPrev);
       state.finTo = fmt(lastPrev);
     } else if (preset === "year") {
-      state.finFrom = `${y}-01-01`;
-      state.finTo = today;
+      state.finFrom = `${state.finYear}-01-01`;
+      state.finTo = `${state.finYear}-12-31`;
     }
+
+    const finYearBtn = document.getElementById("finYearBtn");
+    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
 
     document.getElementById("finFrom").value = state.finFrom;
     document.getElementById("finTo").value = state.finTo;
+    const finYearBtn = document.getElementById("finYearBtn");
+    if (finYearBtn) finYearBtn.textContent = `${state.finYear} рік`;
     document.querySelectorAll(".js-fin-preset").forEach((b) => {
       const active = b.dataset.preset === preset;
       b.classList.toggle("btn--primary", active);
@@ -863,6 +892,7 @@
   }
 
   async function loadDashboard() {
+    state.lastRefreshAt = Date.now();
     const qs = new URLSearchParams({ date: state.date, range: state.range });
     if (state.searchQuery) qs.set("q", state.searchQuery);
     const data = await api(`/api/admin/dashboard?${qs}`);
@@ -978,25 +1008,50 @@
           const mon = UA_MON[Number(d.date.slice(5, 7)) - 1];
           const isToday = d.is_today || d.date === todayStr;
           const isWkndOff = d.is_weekend !== undefined ? d.is_weekend : (d.is_closed && !d.is_full_blocked);
+          const status = d.day_status || (
+            d.is_full_blocked ? "blocked" : isWkndOff ? "weekend" : d.count > 0 ? "upcoming" : (d.date < todayStr ? "past_empty" : "free")
+          );
+
+          let statusCls = "";
+          let tag = `<span class="cal-day-tag cal-day-tag--free">вільно</span>`;
+          let tipExtra = "";
+
+          if (status === "unclosed") {
+            statusCls = "is-unclosed";
+            tag = `<span class="cal-day-tag cal-day-tag--unclosed">! ${d.unclosed_count} не закр.</span>`;
+            tipExtra = ` · Не закрито оплату: ${d.unclosed_count} з ${d.count}`;
+          } else if (status === "done") {
+            statusCls = "is-done";
+            tag = `<span class="cal-day-tag cal-day-tag--done">✓ ${d.count} вик.</span>`;
+            tipExtra = ` · Усі візити виконано й оплачено (${d.count})`;
+          } else if (status === "upcoming") {
+            statusCls = "has-upcoming";
+            tag = `<span class="cal-day-tag cal-day-tag--upcoming">${d.count} зап.</span>`;
+            tipExtra = ` · Заплановано записів: ${d.count}`;
+          } else if (status === "blocked" || d.is_full_blocked) {
+            statusCls = "is-blocked";
+            tag = `<span class="cal-day-tag cal-day-tag--off">закрито</span>`;
+          } else if (status === "weekend" || isWkndOff) {
+            statusCls = "is-weekend";
+            tag = `<span class="cal-day-tag cal-day-tag--off">вихідний</span>`;
+          } else if (status === "past_empty") {
+            statusCls = "is-past-empty";
+            tag = `<span class="cal-day-tag cal-day-tag--past">—</span>`;
+          }
+
           const cls = [
             "cal-day",
             d.date === state.date ? "is-selected" : "",
             isToday ? "is-today" : "",
-            d.is_full_blocked ? "is-blocked" : isWkndOff ? (d.count > 0 ? "is-weekend has-bookings" : "is-weekend") : d.count > 0 ? "has-bookings" : "",
+            statusCls,
           ].filter(Boolean).join(" ");
-
-          let tag = `<span class="cal-day-tag cal-day-tag--free">вільно</span>`;
-          if (d.is_full_blocked) tag = `<span class="cal-day-tag cal-day-tag--off">закрито</span>`;
-          else if (isWkndOff && d.count > 0) tag = `<span class="cal-day-tag cal-day-tag--busy">${d.count} зап.</span>`;
-          else if (isWkndOff) tag = `<span class="cal-day-tag cal-day-tag--off">вихідний</span>`;
-          else if (d.count > 0) tag = `<span class="cal-day-tag cal-day-tag--busy">${d.count} зап.</span>`;
 
           const wdLabel = calMode === "month"
             ? (isToday ? `<span class="cal-today-dot">сьогодні</span>` : "")
             : `<span class="cal-day-wd">${UA_WD[d.wd]} · ${mon}${isToday ? " · ●" : ""}</span>`;
 
           return `
-            <button type="button" class="${cls}" data-cal-date="${d.date}" title="${d.date}${isToday ? " (сьогодні)" : ""}">
+            <button type="button" class="${cls}" data-cal-date="${d.date}" title="${d.date}${isToday ? " (сьогодні)" : ""}${tipExtra}">
               ${wdLabel}
               <span class="cal-day-num tabular">${dayNum}</span>
               ${tag}
@@ -1061,7 +1116,7 @@
         if (s.state === "booked") {
           const contNote = s.is_continuation ? ` <span style="opacity:0.75;">(2-га пол. години)</span>` : s.duration >= 60 ? ` <span style="opacity:0.75;">(1 год)</span>` : "";
           return `
-            <div class="slot-tile slot-tile--booked">
+            <div class="slot-tile slot-tile--booked js-slot-jump" data-booking-id="${s.booking_id}" title="Натисніть, щоб перейти до картки пацієнта">
               <div class="slot-tile-top">
                 <span class="slot-tile-time tabular">${esc(s.time)}</span>
                 <span style="font-size:0.7rem;font-weight:700;color:var(--pulse);">${s.source === "phone" ? "📞" : "🌐"} Зайнято</span>
@@ -1097,8 +1152,29 @@
             </div>
           </div>
         `;
+        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.date = btn.dataset.date;
+            state.range = "day";
+            document.getElementById("datePicker").value = state.date;
+            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
+            loadDashboard();
+          });
+        });
       })
       .join("");
+
+    slotsWrap.querySelectorAll(".js-slot-jump").forEach((tile) => {
+      tile.addEventListener("click", () => {
+        const card = document.querySelector(`.appt-card[data-id="${tile.dataset.bookingId}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.classList.add("is-flash");
+          setTimeout(() => card.classList.remove("is-flash"), 1400);
+        }
+      });
+    });
 
     slotsWrap.querySelectorAll(".js-slot-book").forEach((btn) => {
       btn.addEventListener("click", () => openPhoneModal({ time: btn.dataset.time }));
@@ -1218,6 +1294,16 @@
             </div>
           </article>
         `;
+        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.date = btn.dataset.date;
+            state.range = "day";
+            document.getElementById("datePicker").value = state.date;
+            document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
+            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
+            loadDashboard();
+          });
+        });
       })
       .join("");
 
@@ -1714,13 +1800,61 @@
 
   async function loadSettings() {
     const s = await api("/api/admin/settings");
+    state.initialBotSnapshot = JSON.stringify({
+      telegram_enabled: Boolean(s.telegram_enabled),
+      telegram_chat_id: s.telegram_chat_id || "",
+      bot_prefs: s.bot_prefs || {},
+    });
     document.getElementById("tgEnabled").checked = Boolean(s.telegram_enabled);
     document.getElementById("tgToken").value = s.telegram_bot_token || "";
     document.getElementById("tgChatId").value = s.telegram_chat_id || "";
+    const bp = s.bot_prefs || {};
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = v !== false; };
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    setChk("bpDaily", bp.daily_enabled);
+    setVal("bpDailyTime", bp.daily_time || "11:00");
+    setChk("bpPre1h", bp.pre1h_enabled);
+    setChk("bpPrep", bp.prep_enabled);
+    setVal("bpPrepTime", bp.prep_time || "16:50");
+    setChk("bpEod", bp.eod_enabled);
+    setVal("bpEodTime", bp.eod_time || "17:00");
+    setChk("bpFriAudit", bp.fri_audit_enabled);
+    setChk("bpNewLogin", bp.notify_new_login);
+    const pwWrap = document.getElementById("botConfirmPwWrap");
+    if (pwWrap) pwWrap.style.display = "none";
+    const pwInp = document.getElementById("botConfirmPassword");
+    if (pwInp) pwInp.value = "";
     document.getElementById("wdStart").value = s.weekday_start || "12:00";
     document.getElementById("wdEnd").value = s.weekday_end || "17:00";
     document.getElementById("saturdayOpen").checked = Boolean(s.saturday_open);
     document.getElementById("sundayOpen").checked = Boolean(s.sunday_open);
+  }
+
+  function readCurrentBotPrefsFromForm() {
+    return {
+      daily_enabled: Boolean(document.getElementById("bpDaily")?.checked),
+      daily_time: document.getElementById("bpDailyTime")?.value || "11:00",
+      pre1h_enabled: Boolean(document.getElementById("bpPre1h")?.checked),
+      prep_enabled: Boolean(document.getElementById("bpPrep")?.checked),
+      prep_time: document.getElementById("bpPrepTime")?.value || "16:50",
+      eod_enabled: Boolean(document.getElementById("bpEod")?.checked),
+      eod_time: document.getElementById("bpEodTime")?.value || "17:00",
+      fri_audit_enabled: Boolean(document.getElementById("bpFriAudit")?.checked),
+      notify_new_login: Boolean(document.getElementById("bpNewLogin")?.checked),
+    };
+  }
+
+  function updateBotPwRequirementUi() {
+    const snapNow = JSON.stringify({
+      telegram_enabled: Boolean(document.getElementById("tgEnabled")?.checked),
+      telegram_chat_id: (document.getElementById("tgChatId")?.value || "").trim(),
+      bot_prefs: readCurrentBotPrefsFromForm(),
+    });
+    const hasNewToken = Boolean((document.getElementById("tgToken")?.value || "").trim());
+    const changed = hasNewToken || (state.initialBotSnapshot && snapNow !== state.initialBotSnapshot);
+    const wrap = document.getElementById("botConfirmPwWrap");
+    if (wrap) wrap.style.display = changed ? "block" : "none";
+    return changed;
   }
 
   function shiftDate(days) {
@@ -1879,7 +2013,22 @@
     });
 
     document.querySelectorAll(".js-fin-preset").forEach((btn) => {
-      btn.addEventListener("click", () => applyFinancePreset(btn.dataset.preset));
+      btn.addEventListener("click", () => {
+        if (btn.dataset.preset === "year") {
+          // Залишає поточний обраний state.finYear (при першому відкритті це поточний рік)
+        } else {
+          state.finYear = new Date().getFullYear();
+        }
+        applyFinancePreset(btn.dataset.preset);
+      });
+    });
+    document.getElementById("finPrevYearBtn")?.addEventListener("click", () => {
+      state.finYear -= 1;
+      applyFinancePreset("year");
+    });
+    document.getElementById("finNextYearBtn")?.addEventListener("click", () => {
+      state.finYear += 1;
+      applyFinancePreset("year");
     });
     document.getElementById("finApplyBtn")?.addEventListener("click", () => {
       state.finFrom = document.getElementById("finFrom").value || state.finFrom;
@@ -2066,28 +2215,100 @@
     document.getElementById("uploadOleksiyInput").addEventListener("change", (e) => uploadPhoto(e.target, "oleksiy"));
     document.getElementById("uploadDianaInput")?.addEventListener("change", (e) => uploadPhoto(e.target, "diana"));
 
+    document.querySelectorAll(".js-bot-setting").forEach((el) => {
+      el.addEventListener("change", updateBotPwRequirementUi);
+      el.addEventListener("input", updateBotPwRequirementUi);
+    });
+
     document.getElementById("settingsForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const botChanged = updateBotPwRequirementUi();
+        const confirmPw = (document.getElementById("botConfirmPassword")?.value || "").trim();
+        if (botChanged && !confirmPw) {
+          document.getElementById("botConfirmPassword")?.focus();
+          return toast("Введіть поточний пароль адмінки для збереження змін бота");
+        }
         await api("/api/admin/settings", {
           method: "POST",
           body: JSON.stringify({
             telegram_enabled: document.getElementById("tgEnabled").checked,
             telegram_bot_token: document.getElementById("tgToken").value.trim(),
             telegram_chat_id: document.getElementById("tgChatId").value.trim(),
+            bot_prefs: readCurrentBotPrefsFromForm(),
+            confirm_password: confirmPw,
             weekday_start: document.getElementById("wdStart").value,
             weekday_end: document.getElementById("wdEnd").value,
             saturday_open: document.getElementById("saturdayOpen").checked,
             sunday_open: document.getElementById("sundayOpen").checked,
-            new_password: document.getElementById("newPassword").value.trim(),
           }),
         });
-        document.getElementById("newPassword").value = "";
+        await loadSettings();
         state.catalog = await fetch("/api/catalog").then((r) => r.json());
         populateContentEditor();
         populateBlockTimeOptions();
         loadDashboard();
-        toast("Налаштування та графік календаря збережено!");
+        toast("Налаштування бота та графіка збережено!");
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+
+    document.getElementById("sendPwCodeBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("sendPwCodeBtn");
+      try {
+        btn.disabled = true;
+        await api("/api/admin/password-code", { method: "POST" });
+        toast("6-значний код надіслано в Telegram (діє 10 хв)!");
+        document.getElementById("pwResetCode")?.focus();
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("changePasswordForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const newPw = (document.getElementById("newPassword")?.value || "").trim();
+      const code = (document.getElementById("pwResetCode")?.value || "").trim();
+      if (newPw.length < 6) return toast("Новий пароль має містити щонайменше 6 символів");
+      if (!/^\d{6}$/.test(code)) return toast("Спочатку натисніть «Надіслати код у TG» та введіть 6 цифр");
+      try {
+        const res = await api("/api/admin/change-password", {
+          method: "POST",
+          body: JSON.stringify({ new_password: newPw, code }),
+        });
+        if (res.token) {
+          state.token = res.token;
+          localStorage.setItem("ehopuls_admin_token", res.token);
+        }
+        document.getElementById("newPassword").value = "";
+        document.getElementById("pwResetCode").value = "";
+        toast("Пароль успішно змінено! Старі пристрої розлогінено.");
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+
+    document.getElementById("logoutAllBtn")?.addEventListener("click", async () => {
+      const pw = (document.getElementById("logoutAllPassword")?.value || "").trim();
+      if (!pw) {
+        document.getElementById("logoutAllPassword")?.focus();
+        return toast("Введіть поточний пароль адмінки");
+      }
+      if (!confirm("Завершити сесію на всіх інших телефонах і комп’ютерах?")) return;
+      try {
+        const res = await api("/api/admin/logout-all", {
+          method: "POST",
+          body: JSON.stringify({ confirm_password: pw }),
+        });
+        if (res.token) {
+          state.token = res.token;
+          localStorage.setItem("ehopuls_admin_token", res.token);
+        }
+        document.getElementById("logoutAllPassword").value = "";
+        toast("Усі інші пристрої розлогінено!");
       } catch (ex) {
         toast("Помилка: " + ex.message);
       }
@@ -2106,6 +2327,16 @@
       } catch (ex) {
         toast(ex.message);
       }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible" || !state.token) return;
+      if (document.querySelector(".modal-backdrop.is-open")) return;
+      if (Date.now() - state.lastRefreshAt < 15000) return;
+      state.lastRefreshAt = Date.now();
+      loadDashboard().catch(() => {});
+      if (state.activeTab === "finance") loadFinance().catch(() => {});
+      if (state.activeTab === "holter") loadHolter().catch(() => {});
     });
 
     if (state.token) {

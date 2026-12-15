@@ -179,26 +179,100 @@ async function setSetting(key, value) {
   });
 }
 
+const DEFAULT_BOT_PREFS = {
+  daily_enabled: true,
+  daily_time: "11:00",
+  pre1h_enabled: true,
+  prep_enabled: true,
+  prep_time: "16:50",
+  eod_enabled: true,
+  eod_time: "17:00",
+  fri_audit_enabled: true,
+  notify_new_login: true,
+};
+
+function normalizeHHMM(val, fallback) {
+  const s = String(val || "").trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fallback;
+}
+
+function normalizeBotPrefs(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  return {
+    daily_enabled: src.daily_enabled !== undefined ? Boolean(src.daily_enabled) : DEFAULT_BOT_PREFS.daily_enabled,
+    daily_time: normalizeHHMM(src.daily_time, DEFAULT_BOT_PREFS.daily_time),
+    pre1h_enabled: src.pre1h_enabled !== undefined ? Boolean(src.pre1h_enabled) : DEFAULT_BOT_PREFS.pre1h_enabled,
+    prep_enabled: src.prep_enabled !== undefined ? Boolean(src.prep_enabled) : DEFAULT_BOT_PREFS.prep_enabled,
+    prep_time: normalizeHHMM(src.prep_time, DEFAULT_BOT_PREFS.prep_time),
+    eod_enabled: src.eod_enabled !== undefined ? Boolean(src.eod_enabled) : DEFAULT_BOT_PREFS.eod_enabled,
+    eod_time: normalizeHHMM(src.eod_time, DEFAULT_BOT_PREFS.eod_time),
+    fri_audit_enabled: src.fri_audit_enabled !== undefined ? Boolean(src.fri_audit_enabled) : DEFAULT_BOT_PREFS.fri_audit_enabled,
+    notify_new_login: src.notify_new_login !== undefined ? Boolean(src.notify_new_login) : DEFAULT_BOT_PREFS.notify_new_login,
+  };
+}
+
+async function getBotPrefs() {
+  try {
+    const raw = await getSetting("bot_prefs_json", "{}");
+    return normalizeBotPrefs(JSON.parse(raw || "{}"));
+  } catch {
+    return { ...DEFAULT_BOT_PREFS };
+  }
+}
+
+async function verifyAdminPassword(pw) {
+  const clean = String(pw || "");
+  if (!clean) return false;
+  const storedHash = await getSetting("admin_password_hash", "");
+  const envPw = process.env.ADMIN_PASSWORD || "";
+  return storedHash ? hashPw(clean) === storedHash : Boolean(envPw && clean === envPw);
+}
+
+function parseDeviceLabel(ua) {
+  const s = String(ua || "");
+  let os = "Невідомий пристрій";
+  if (/iPhone/i.test(s)) os = "iPhone";
+  else if (/iPad/i.test(s)) os = "iPad";
+  else if (/Android/i.test(s)) os = "Android";
+  else if (/Windows/i.test(s)) os = "Windows";
+  else if (/Macintosh|Mac OS/i.test(s)) os = "macOS";
+  else if (/Linux/i.test(s)) os = "Linux";
+
+  let br = "";
+  if (/Edg\//i.test(s)) br = "Edge";
+  else if (/OPR\/|Opera/i.test(s)) br = "Opera";
+  else if (/Chrome\/|CriOS\//i.test(s)) br = "Chrome";
+  else if (/Firefox\/|FxiOS\//i.test(s)) br = "Firefox";
+  else if (/Safari\//i.test(s)) br = "Safari";
+
+  return br ? `${os} · ${br}` : os;
+}
+
 function hashPw(pw) {
   return crypto.pbkdf2Sync(pw, "ehopuls_v2_salt", 120000, 32, "sha256").toString("hex");
 }
 
-function signToken() {
+function signToken(ver = "1") {
   const exp = Date.now() + TOKEN_TTL_MS;
   const nonce = crypto.randomBytes(12).toString("hex");
-  const payload = `${exp}.${nonce}`;
+  const payload = `${exp}.${nonce}.v${ver}`;
   const sig = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("hex");
   return `${payload}.${sig}`;
 }
 
-function verifyToken(token) {
+function verifyToken(token, currentVer = "1") {
   if (!token) return false;
   const parts = token.split(".");
-  if (parts.length !== 3) return false;
-  const [expStr, nonce, sig] = parts;
+  if (parts.length !== 3 && parts.length !== 4) return false;
+  const expStr = parts[0];
+  const nonce = parts[1];
+  const verTag = parts.length === 4 ? parts[2] : "v1";
+  const sig = parts[parts.length - 1];
+  if (verTag !== `v${currentVer}`) return false;
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || Date.now() > exp) return false;
-  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(`${expStr}.${nonce}`).digest("hex");
+  const payload = parts.length === 4 ? `${expStr}.${nonce}.${verTag}` : `${expStr}.${nonce}`;
+  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("hex");
   try {
     return crypto.timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"));
   } catch {
@@ -405,7 +479,12 @@ async function handleWebRequest(req) {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method.toUpperCase();
-  const isAdmin = verifyToken((req.headers.get("x-admin-token") || "").trim());
+  const rawAdminToken = (req.headers.get("x-admin-token") || "").trim();
+  let isAdmin = false;
+  if (rawAdminToken && path.startsWith("/api/admin/")) {
+    const curVer = await getSetting("auth_token_version", "1").catch(() => "1");
+    isAdmin = verifyToken(rawAdminToken, curVer);
+  }
 
   try {
     // ─── HEALTH CHECK & KEEPALIVE ───
@@ -585,9 +664,7 @@ async function handleWebRequest(req) {
 
       const body = await req.json();
       const pw = String(body.password || "");
-      const storedHash = await getSetting("admin_password_hash", "");
-      const envPw = process.env.ADMIN_PASSWORD || "";
-      const ok = storedHash ? hashPw(pw) === storedHash : Boolean(envPw && pw === envPw);
+      const ok = await verifyAdminPassword(pw);
 
       if (!ok) {
         const nextFails = fails + 1;
@@ -600,7 +677,20 @@ async function handleWebRequest(req) {
       }
 
       await sb(`login_attempts?ip=eq.${encodeURIComponent(ip)}`, { method: "DELETE" }).catch(() => {});
-      return json({ ok: true, token: signToken() });
+      const [curVer, botPrefs] = await Promise.all([
+        getSetting("auth_token_version", "1").catch(() => "1"),
+        getBotPrefs().catch(() => ({ ...DEFAULT_BOT_PREFS })),
+      ]);
+
+      if (botPrefs.notify_new_login) {
+        const { dateStr, timeStr } = uaNowParts();
+        const device = parseDeviceLabel(req.headers.get("user-agent") || "");
+        await sendTelegram(
+          `🔐 <b>Вхід в адмінку — ЕХО ПУЛЬС</b>\n📱 Пристрій: <b>${device}</b>\n🌐 IP: <code>${ip}</code>\n🕒 ${dateStr} о ${timeStr}`
+        ).catch(() => {});
+      }
+
+      return json({ ok: true, token: signToken(curVer) });
     }
 
     // ─── PROTECTED ADMIN ENDPOINTS ───
@@ -1078,7 +1168,7 @@ async function handleWebRequest(req) {
           sb(`blocked_slots?block_date=gte.${encodeURIComponent(blocksFetchStart)}&order=block_date.asc,block_time.asc`),
           sb(`bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc`),
           sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&select=id,service_id,status,payment_status,paid_amount,price,source`),
-          sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration`),
+          sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration,payment_status`),
           getScheduleConfig(),
           getHolterStore(),
           getDobMap(),
@@ -1140,9 +1230,21 @@ async function handleWebRequest(req) {
         });
 
         // Зведення для візуального календаря (14 днів / поточний тиждень Пн–Пт / повний місяць 1..31)
-        const countsByDate = {};
+        const statsByDate = {};
         for (const r of calBookings) {
-          countsByDate[r.visit_date] = (countsByDate[r.visit_date] || 0) + 1;
+          if (!statsByDate[r.visit_date]) {
+            statsByDate[r.visit_date] = { count: 0, passed: 0, upcoming: 0, unclosed: 0, paid: 0 };
+          }
+          const st = statsByDate[r.visit_date];
+          st.count += 1;
+          const isPassed = hasVisitPassed(r.visit_date, r.visit_time, todayStr, nowKyiv);
+          if (isPassed) {
+            st.passed += 1;
+            if (r.payment_status === "unpaid") st.unclosed += 1;
+          } else {
+            st.upcoming += 1;
+          }
+          if (r.payment_status === "cash" || r.payment_status === "card") st.paid += 1;
         }
         const blocksByDate = {};
         for (const b of allBlocks) {
@@ -1154,14 +1256,28 @@ async function handleWebRequest(req) {
           const isWeekendOff = (wd === 0 && !sc.sunday_open) || (wd === 6 && !sc.saturday_open);
           const bList = blocksByDate[iso] || [];
           const isFullBlocked = bList.includes("ALL");
+          const st = statsByDate[iso] || { count: 0, passed: 0, upcoming: 0, unclosed: 0, paid: 0 };
+          let dayStatus = "free";
+          if (st.unclosed > 0) dayStatus = "unclosed";
+          else if (st.count > 0 && st.upcoming === 0) dayStatus = "done";
+          else if (st.count > 0) dayStatus = "upcoming";
+          else if (isFullBlocked) dayStatus = "blocked";
+          else if (isWeekendOff) dayStatus = "weekend";
+          else if (iso < todayStr) dayStatus = "past_empty";
+
           return {
             date: iso,
             wd,
-            count: countsByDate[iso] || 0,
+            count: st.count,
+            unclosed_count: st.unclosed,
+            upcoming_count: st.upcoming,
+            paid_count: st.paid,
+            day_status: dayStatus,
             blocked_count: bList.length,
             is_full_blocked: isFullBlocked,
             is_weekend: isWeekendOff,
             is_closed: isWeekendOff || isFullBlocked,
+            is_past: iso < todayStr,
             is_today: iso === todayStr,
           };
         };
@@ -1175,7 +1291,7 @@ async function handleWebRequest(req) {
           const showWeekends =
             sc.saturday_open || sc.sunday_open ||
             selWd === 0 || selWd === 6 ||
-            (countsByDate[satIso] || 0) > 0 || (countsByDate[sunIso] || 0) > 0;
+            (statsByDate[satIso]?.count || 0) > 0 || (statsByDate[sunIso]?.count || 0) > 0;
           const totalDays = showWeekends ? 7 : 5;
           calendarMode = showWeekends ? "week7" : "week5";
           for (let i = 0; i < totalDays; i++) {
@@ -1361,20 +1477,42 @@ async function handleWebRequest(req) {
       }
 
       if (method === "GET" && path === "/api/admin/settings") {
-        const sc = await getScheduleConfig();
+        const [sc, botPrefs] = await Promise.all([getScheduleConfig(), getBotPrefs()]);
         return json({
           telegram_enabled: (await getSetting("telegram_enabled", process.env.TELEGRAM_BOT_TOKEN ? "1" : "0")) === "1",
           telegram_bot_token: await getSetting("telegram_bot_token", ""),
           telegram_chat_id: await getSetting("telegram_chat_id", process.env.TELEGRAM_CHAT_ID || ""),
+          bot_prefs: botPrefs,
           ...sc,
         });
       }
 
       if (method === "POST" && path === "/api/admin/settings") {
         const body = await req.json();
+        const [curTgEnabled, curChatId, curBotPrefs] = await Promise.all([
+          getSetting("telegram_enabled", process.env.TELEGRAM_BOT_TOKEN ? "1" : "0"),
+          getSetting("telegram_chat_id", process.env.TELEGRAM_CHAT_ID || ""),
+          getBotPrefs(),
+        ]);
+
+        const nextBotPrefs = body.bot_prefs ? normalizeBotPrefs({ ...curBotPrefs, ...body.bot_prefs }) : curBotPrefs;
+        const botChanged =
+          JSON.stringify(nextBotPrefs) !== JSON.stringify(curBotPrefs) ||
+          ("telegram_enabled" in body && (body.telegram_enabled ? "1" : "0") !== curTgEnabled) ||
+          Boolean(body.telegram_bot_token && String(body.telegram_bot_token).trim()) ||
+          ("telegram_chat_id" in body && String(body.telegram_chat_id).trim() !== curChatId);
+
+        if (botChanged) {
+          const pwOk = await verifyAdminPassword(body.confirm_password || "");
+          if (!pwOk) {
+            return json({ error: "Для зміни налаштувань Telegram-бота введіть правильний поточний пароль адмінки." }, 403);
+          }
+        }
+
         if ("telegram_enabled" in body) await setSetting("telegram_enabled", body.telegram_enabled ? "1" : "0");
         if ("telegram_bot_token" in body && body.telegram_bot_token) await setSetting("telegram_bot_token", String(body.telegram_bot_token).trim());
         if ("telegram_chat_id" in body) await setSetting("telegram_chat_id", String(body.telegram_chat_id).trim());
+        if (body.bot_prefs) await setSetting("bot_prefs_json", JSON.stringify(nextBotPrefs));
         if ("weekday_start" in body) await setSetting("weekday_start", String(body.weekday_start).trim());
         if ("weekday_end" in body) await setSetting("weekday_end", String(body.weekday_end).trim());
         if ("saturday_open" in body) await setSetting("saturday_open", body.saturday_open ? "1" : "0");
@@ -1389,12 +1527,72 @@ async function handleWebRequest(req) {
           ov.clinic = { ...(ov.clinic || {}), work_hours: formatWorkHours(sc) };
           await setSetting("site_content_json", JSON.stringify(ov));
         }
-        const newPw = String(body.new_password || "").trim();
-        if (newPw) {
-          if (newPw.length < 6) return json({ error: "Пароль має містити щонайменше 6 символів" }, 400);
-          await setSetting("admin_password_hash", hashPw(newPw));
+        return json({ ok: true, bot_prefs: nextBotPrefs });
+      }
+
+      if (method === "POST" && path === "/api/admin/password-code") {
+        const code = String(crypto.randomInt(100000, 999999));
+        const exp = Date.now() + 10 * 60 * 1000;
+        await setSetting("pw_reset_code_json", JSON.stringify({ hash: hashPw(code), exp }));
+        const tgToken = (await getSetting("telegram_bot_token", "")) || process.env.TELEGRAM_BOT_TOKEN || "";
+        const tgChat = (await getSetting("telegram_chat_id", "")) || process.env.TELEGRAM_CHAT_ID || "";
+        if (!tgToken || !tgChat) {
+          return json({ error: "Telegram-бот не налаштований — неможливо надіслати код." }, 400);
         }
-        return json({ ok: true });
+        await sendTelegram(
+          `🔑 <b>Код для зміни пароля адмінки ЕХО ПУЛЬС:</b> <code>${code}</code>\n<i>Діє 10 хвилин. Якщо ви не запитували зміну пароля — проігноруйте це повідомлення.</i>`,
+          tgToken,
+          tgChat
+        );
+        return json({ ok: true, expires_in_min: 10 });
+      }
+
+      if (method === "POST" && path === "/api/admin/change-password") {
+        const body = await req.json();
+        const code = String(body.code || "").replace(/\s+/g, "");
+        const newPw = String(body.new_password || "").trim();
+        if (newPw.length < 6) {
+          return json({ error: "Новий пароль має містити щонайменше 6 символів." }, 400);
+        }
+        if (!/^\d{6}$/.test(code)) {
+          return json({ error: "Введіть 6-значний код підтвердження з Telegram." }, 400);
+        }
+        let rec = null;
+        try {
+          rec = JSON.parse((await getSetting("pw_reset_code_json", "")) || "null");
+        } catch {}
+        if (!rec || !rec.hash || Date.now() > Number(rec.exp || 0)) {
+          return json({ error: "Код протерміновано або не знайдено. Запросіть новий код у Telegram." }, 400);
+        }
+        if (hashPw(code) !== rec.hash) {
+          return json({ error: "Невірний 6-значний код із Telegram." }, 403);
+        }
+        await setSetting("admin_password_hash", hashPw(newPw));
+        await setSetting("pw_reset_code_json", "{}");
+        const curVer = Number(await getSetting("auth_token_version", "1").catch(() => "1")) || 1;
+        const nextVer = String(curVer + 1);
+        await setSetting("auth_token_version", nextVer);
+        const { dateStr, timeStr } = uaNowParts();
+        await sendTelegram(
+          `✅ <b>Пароль адмін-панелі ЕХО ПУЛЬС успішно змінено</b> (${dateStr} о ${timeStr}).\n<i>Усі старі сесії на інших пристроях автоматично завершено.</i>`
+        ).catch(() => {});
+        return json({ ok: true, token: signToken(nextVer) });
+      }
+
+      if (method === "POST" && path === "/api/admin/logout-all") {
+        const body = await req.json().catch(() => ({}));
+        const pwOk = await verifyAdminPassword(body.confirm_password || "");
+        if (!pwOk) {
+          return json({ error: "Для виходу з усіх пристроїв введіть правильний поточний пароль адмінки." }, 403);
+        }
+        const curVer = Number(await getSetting("auth_token_version", "1").catch(() => "1")) || 1;
+        const nextVer = String(curVer + 1);
+        await setSetting("auth_token_version", nextVer);
+        const { dateStr, timeStr } = uaNowParts();
+        await sendTelegram(
+          `🚪 <b>Сесії на всіх інших пристроях ЕХО ПУЛЬС завершено</b> (${dateStr} о ${timeStr}).`
+        ).catch(() => {});
+        return json({ ok: true, token: signToken(nextVer) });
       }
 
       if (method === "POST" && path === "/api/admin/content") {
@@ -1579,13 +1777,18 @@ async function runRemindersCron() {
     if (minutesNow < 7 * 60 || minutesNow > 21 * 60 + 30) return { ok: true, skipped: "night_quiet_hours", kyiv_date: today, kyiv_mins: minutesNow };
 
     const settingsRows = await sbGet(
-      "settings?key=in.(telegram_enabled,telegram_bot_token,telegram_chat_id,sent_reminders_json,holter_payouts_json)&select=key,value"
+      "settings?key=in.(telegram_enabled,telegram_bot_token,telegram_chat_id,sent_reminders_json,holter_payouts_json,bot_prefs_json)&select=key,value"
     );
     const cfg = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
     const enabled = (cfg.telegram_enabled ?? (process.env.TELEGRAM_BOT_TOKEN ? "1" : "0")) === "1";
     const token = cfg.telegram_bot_token || process.env.TELEGRAM_BOT_TOKEN || "";
     const chatId = cfg.telegram_chat_id || process.env.TELEGRAM_CHAT_ID || "";
     if (!enabled || !token || !chatId) return { ok: true, skipped: "telegram_disabled" };
+
+    let botPrefs = { ...DEFAULT_BOT_PREFS };
+    try {
+      botPrefs = normalizeBotPrefs(JSON.parse(cfg.bot_prefs_json || "{}"));
+    } catch {}
 
     let sent = {};
     try {
@@ -1608,10 +1811,14 @@ async function runRemindersCron() {
     const todayDow = new Date(`${today}T12:00:00Z`).getUTCDay(); // 0=Нд, 6=Сб
     const isWeekday = todayDow >= 1 && todayDow <= 5;
     const isFriday = todayDow === 5;
-    const needDaily = isWeekday && minutesNow >= 11 * 60 && minutesNow <= 11 * 60 + 45 && !sent[`daily_${today}`];
-    const needPrep = minutesNow >= 16 * 60 + 45 && minutesNow <= 17 * 60 + 45;
-    const needFridayAudit = isFriday && minutesNow >= 16 * 60 + 50 && minutesNow <= 17 * 60 + 40 && !sent[`fri_audit_${today}`];
-    const needEod = isWeekday && minutesNow >= 17 * 60 && minutesNow <= 17 * 60 + 50 && !sent[`eod_${today}`];
+    const dailyMin = timeToMinutes(botPrefs.daily_time);
+    const prepMin = timeToMinutes(botPrefs.prep_time);
+    const eodMin = timeToMinutes(botPrefs.eod_time);
+
+    const needDaily = botPrefs.daily_enabled && isWeekday && minutesNow >= dailyMin && minutesNow <= dailyMin + 45 && !sent[`daily_${today}`];
+    const needPrep = botPrefs.prep_enabled && minutesNow >= prepMin - 5 && minutesNow <= prepMin + 55;
+    const needFridayAudit = botPrefs.fri_audit_enabled && isFriday && minutesNow >= 16 * 60 + 50 && minutesNow <= 17 * 60 + 40 && !sent[`fri_audit_${today}`];
+    const needEod = botPrefs.eod_enabled && isWeekday && minutesNow >= eodMin && minutesNow <= eodMin + 50 && !sent[`eod_${today}`];
 
     // ─── Завантажуємо записи на сьогодні (для ранкового зведення об 11:00 та нагадувань за 1 год) ───
     const todayRows = await sbGet(
@@ -1651,25 +1858,27 @@ async function runRemindersCron() {
     }
 
     // 2) За 1 годину до запису — для звичайних процедур (які не потребують підготовки напередодні)
-    for (const b of todayRows) {
-      if (PREP_SERVICES.has(b.service_id)) continue;
-      const key1h = `pre1h_${b.code}`;
-      if (sent[key1h]) continue;
+    if (botPrefs.pre1h_enabled) {
+      for (const b of todayRows) {
+        if (PREP_SERVICES.has(b.service_id)) continue;
+        const key1h = `pre1h_${b.code}`;
+        if (sent[key1h]) continue;
 
-      const vMin = timeToMinutes(b.visit_time);
-      if (vMin < 0) continue;
-      const diff = vMin - minutesNow;
-      if (diff >= 45 && diff <= 70) {
-        const patientText = buildRegularPatientMessage(b);
-        const msg =
-          `⏰ <b>Нагадати пацієнту — візит через ~1 год (о ${escHtml(b.visit_time)})</b>\n` +
-          `👤 <b>${escHtml(b.patient_name)}</b> · <code>${escHtml(b.patient_phone)}</code>\n` +
-          `🩺 ${escHtml(b.service_name)}\n\n` +
-          `📋 <i>Натисніть на текст нижче, щоб скопіювати, і відкрийте Viber / Telegram:</i>\n` +
-          `<pre>${escHtml(patientText)}</pre>`;
-        await sendTg(token, chatId, msg, contactButtons(b.patient_phone));
-        sent[key1h] = today;
-        dirty = true;
+        const vMin = timeToMinutes(b.visit_time);
+        if (vMin < 0) continue;
+        const diff = vMin - minutesNow;
+        if (diff >= 45 && diff <= 70) {
+          const patientText = buildRegularPatientMessage(b);
+          const msg =
+            `⏰ <b>Нагадати пацієнту — візит через ~1 год (о ${escHtml(b.visit_time)})</b>\n` +
+            `👤 <b>${escHtml(b.patient_name)}</b> · <code>${escHtml(b.patient_phone)}</code>\n` +
+            `🩺 ${escHtml(b.service_name)}\n\n` +
+            `📋 <i>Натисніть на текст нижче, щоб скопіювати, і відкрийте Viber / Telegram:</i>\n` +
+            `<pre>${escHtml(patientText)}</pre>`;
+          await sendTg(token, chatId, msg, contactButtons(b.patient_phone));
+          sent[key1h] = today;
+          dirty = true;
+        }
       }
     }
 

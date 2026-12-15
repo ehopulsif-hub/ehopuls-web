@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216d" />
 </head>
 <body>
 
@@ -132,8 +132,9 @@
               </div>
             </div>
             <div class="cal-legend">
-              <span><span class="legend-dot" style="background:var(--ok);"></span>Вільно</span>
-              <span><span class="legend-dot" style="background:var(--pulse);"></span>Є записи</span>
+              <span><span class="legend-dot" style="background:#1D5B79;"></span>Заплановано</span>
+              <span><span class="legend-dot" style="background:var(--ok);"></span>Виконано</span>
+              <span><span class="legend-dot" style="background:#C62828;"></span>Не закрито</span>
               <span><span class="legend-dot" style="background:var(--warn);"></span>Закрито</span>
             </div>
           </div>
@@ -161,7 +162,11 @@
             <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="week">Останні 7 днів</button>
             <button type="button" class="btn btn--primary btn--sm js-fin-preset" data-preset="this_month">Цей місяць</button>
             <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="last_month">Минулий місяць</button>
-            <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="year">Цей рік</button>
+            <div class="fin-year-nav" title="Обрати рік (← попередній / наступний →)">
+              <button type="button" class="btn btn--outline btn--sm" id="finPrevYearBtn" style="padding:6px 9px;">←</button>
+              <button type="button" class="btn btn--outline btn--sm js-fin-preset" data-preset="year" id="finYearBtn">Цей рік</button>
+              <button type="button" class="btn btn--outline btn--sm" id="finNextYearBtn" style="padding:6px 9px;">→</button>
+            </div>
           </div>
           <div class="toolbar-group">
             <input type="date" id="finFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
@@ -376,32 +381,85 @@
       <section id="tab-settings" style="display:none;">
         <div class="settings-grid">
           <div class="panel">
-            <h3>Сповіщення в Telegram</h3>
-            <div class="help-box">
-              <strong>Як підключити за 2 хвилини (безкоштовно):</strong>
-              <ol>
-                <li>Відкрийте в Telegram бота <strong>@BotFather</strong> → команда <code>/newbot</code> → отримайте <strong>Bot Token</strong>.</li>
-                <li>Натисніть <code>Start</code> у своєму новому боті, а свій <strong>Chat ID</strong> дізнайтесь через <strong>@userinfobot</strong>.</li>
-                <li>Вставте дані нижче, увімкніть сповіщення та натисніть «Перевірити».</li>
-              </ol>
-            </div>
+            <h3>Telegram-бот та графік прийому</h3>
             <form id="settingsForm">
               <div class="form-row">
                 <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:0.9rem;">
-                  <input type="checkbox" id="tgEnabled" />
+                  <input type="checkbox" id="tgEnabled" class="js-bot-setting" />
                   Надсилати сповіщення про нові записи та запити на дзвінок
                 </label>
               </div>
-              <div class="form-row">
-                <label class="label">Telegram Bot Token</label>
-                <input type="text" id="tgToken" class="input" placeholder="1234567890:AAH..." />
-              </div>
-              <div class="form-row">
-                <label class="label">Telegram Chat ID</label>
-                <input type="text" id="tgChatId" class="input tabular" placeholder="Наприклад, 458921033" />
+
+              <div class="bot-prefs-box">
+                <div class="bot-prefs-title">Автоматичні сповіщення бота</div>
+                <p class="bot-prefs-hint">Усі пункти увімкнені за замовчуванням. Щоб вимкнути або змінити час — підтвердіть поточним паролем адмінки нижче.</p>
+
+                <div class="bot-pref-row">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpDaily" class="js-bot-setting" checked />
+                    <span>📋 Ранковий план дня (Пн–Пт)</span>
+                  </label>
+                  <input type="time" id="bpDailyTime" class="input tabular bot-time-input js-bot-setting" value="11:00" aria-label="Час ранкового плану" />
+                </div>
+
+                <div class="bot-pref-row">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpPre1h" class="js-bot-setting" checked />
+                    <span>⏰ Нагадувати пацієнтам за 1 год до візиту (Viber / TG)</span>
+                  </label>
+                </div>
+
+                <div class="bot-pref-row">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpPrep" class="js-bot-setting" checked />
+                    <span>🔔 Підготовка напередодні (ЧСЕХО / Холтер / Холестерин)</span>
+                  </label>
+                  <input type="time" id="bpPrepTime" class="input tabular bot-time-input js-bot-setting" value="16:50" aria-label="Час нагадування про підготовку" />
+                </div>
+
+                <div class="bot-pref-row">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpEod" class="js-bot-setting" checked />
+                    <span>📊 Автоматичний підсумок дня (Пн–Пт)</span>
+                  </label>
+                  <input type="time" id="bpEodTime" class="input tabular bot-time-input js-bot-setting" value="17:00" aria-label="Час підсумку дня" />
+                </div>
+
+                <div class="bot-pref-row">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpFriAudit" class="js-bot-setting" checked />
+                    <span>📌 П’ятнична перевірка незакритих оплат і Холтерів (16:55)</span>
+                  </label>
+                </div>
+
+                <div class="bot-pref-row" style="padding-top:8px;border-top:1px dashed var(--line);">
+                  <label class="bot-pref-check">
+                    <input type="checkbox" id="bpNewLogin" class="js-bot-setting" checked />
+                    <span>🔐 Повідомляти в Telegram про вхід з нового пристрою</span>
+                  </label>
+                </div>
+
+                <div id="botConfirmPwWrap" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
+                  <label class="label" for="botConfirmPassword" style="color:var(--pulse);">🔒 Поточний пароль адмінки (для підтвердження змін бота)</label>
+                  <input type="password" id="botConfirmPassword" class="input" placeholder="Введіть поточний пароль" autocomplete="current-password" />
+                </div>
               </div>
 
-              <div class="form-row" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);">
+              <details style="margin:14px 0;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-warm);">
+                <summary style="cursor:pointer;font-size:0.84rem;font-weight:600;color:var(--ink-soft);">⚙️ Підключення Telegram (Bot Token та Chat ID)</summary>
+                <div style="margin-top:12px;">
+                  <div class="form-row">
+                    <label class="label">Telegram Bot Token (залиште порожнім, щоб не змінювати)</label>
+                    <input type="text" id="tgToken" class="input js-bot-setting" placeholder="1234567890:AAH..." />
+                  </div>
+                  <div class="form-row" style="margin-bottom:0;">
+                    <label class="label">Telegram Chat ID</label>
+                    <input type="text" id="tgChatId" class="input tabular js-bot-setting" placeholder="Наприклад, -1004418495057" />
+                  </div>
+                </div>
+              </details>
+
+              <div class="form-row" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--line);">
                 <h4 style="margin:0 0 10px;font-size:0.95rem;">Графік календаря онлайн-запису</h4>
                 <div class="form-grid-2 form-row">
                   <div>
@@ -439,11 +497,6 @@
                 </p>
               </div>
 
-              <div class="form-row">
-                <label class="label">Змінити пароль адмін-панелі (залиште порожнім, щоб не змінювати)</label>
-                <input type="password" id="newPassword" class="input" placeholder="Новий пароль" />
-              </div>
-
               <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
                 <button type="submit" class="btn btn--primary">Зберегти налаштування</button>
                 <button type="button" class="btn btn--outline" id="testTgBtn">Надіслати тестове в Telegram</button>
@@ -452,15 +505,45 @@
           </div>
 
           <div class="panel">
-            <h3>Підказка по роботі кабінету</h3>
-            <p style="font-size:0.88rem;color:var(--ink-soft);">
-              Усі записи — як з сайту, так і внесені вами по телефону — зберігаються в одній локальній базі даних <code>web/data/ehopuls.db</code>.
-            </p>
-            <ul style="font-size:0.86rem;color:var(--ink-soft);padding-left:18px;">
-              <li style="margin-bottom:8px;"><strong>Коли пацієнт дзвонить:</strong> натисніть <em>«+ Запис по телефону»</em> у верхньому меню — зайнята година одразу зникне на сайті.</li>
-              <li style="margin-bottom:8px;"><strong>Коли пацієнт оплатив:</strong> натисніть <em>«Готівка»</em> або <em>«Карта»</em> прямо на картці запису — каса за день і місяць перерахується автоматично.</li>
-              <li><strong>ЧСЕХО (60 хв):</strong> автоматично бронює дві суміжні 30-хвилинні години у розкладі Марти Олегівни.</li>
-            </ul>
+            <h3>Безпека, пароль та пристрої</h3>
+
+            <form id="changePasswordForm" style="padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:18px;">
+              <h4 style="margin:0 0 8px;font-size:0.95rem;">🔑 Зміна пароля через код у Telegram</h4>
+              <p style="margin:0 0 12px;font-size:0.82rem;color:var(--ink-muted);">
+                Щоб ніхто сторонній не змінив пароль, бот надішле одноразовий 6-значний код у вашу групу Telegram (діє 10 хв).
+              </p>
+              <div class="form-row">
+                <label class="label" for="newPassword">Новий пароль (мін. 6 символів)</label>
+                <input type="password" id="newPassword" class="input" placeholder="Введіть новий пароль" autocomplete="new-password" />
+              </div>
+              <div class="form-row" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+                <div style="flex:1;min-width:150px;">
+                  <label class="label" for="pwResetCode">6-значний код із Telegram</label>
+                  <input type="text" id="pwResetCode" class="input tabular" placeholder="000000" maxlength="6" inputmode="numeric" />
+                </div>
+                <button type="button" class="btn btn--outline" id="sendPwCodeBtn">Надіслати код у TG</button>
+              </div>
+              <button type="submit" class="btn btn--primary btn--sm" id="confirmChangePwBtn">Змінити пароль</button>
+            </form>
+
+            <div style="padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:18px;">
+              <h4 style="margin:0 0 8px;font-size:0.95rem;">🚪 Активні пристрої</h4>
+              <p style="margin:0 0 12px;font-size:0.82rem;color:var(--ink-muted);">
+                Сесія на кожному пристрої діє <strong>7 днів</strong> — вхід із телефону не викидає комп’ютер у кабінеті. Якщо потрібно терміново відключити старі пристрої — введіть пароль нижче:
+              </p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input type="password" id="logoutAllPassword" class="input" style="flex:1;min-width:160px;" placeholder="Поточний пароль адмінки" autocomplete="current-password" />
+                <button type="button" class="btn btn--danger btn--sm" id="logoutAllBtn">Вийти з усіх інших пристроїв</button>
+              </div>
+            </div>
+
+            <div class="help-box" style="margin-bottom:0;">
+              <strong>☁️ Хмарна база Supabase та резервний доступ:</strong>
+              <ul style="margin:8px 0 0;padding-left:18px;">
+                <li style="margin-bottom:6px;">Усі записи, каса та виплати Холтерів зберігаються в захищеній хмарній базі <strong>Supabase</strong> — оновлення сайту чи очищення кешу їх не зачіпають.</li>
+                <li><strong>Аварійне відновлення пароля:</strong> навіть якщо Telegram недоступний, власник завжди може видалити рядок <code>admin_password_hash</code> у таблиці <code>settings</code> (Supabase) — і адмінка знову відкриється по паролю <code>ADMIN_PASSWORD</code> із Vercel.</li>
+              </ul>
+            </div>
           </div>
         </div>
       </section>
@@ -613,7 +696,7 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216"></script>
-  <script src="/static/js/admin.js?v=20261216"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216d"></script>
+  <script src="/static/js/admin.js?v=20261216d"></script>
 </body>
 </html>
