@@ -1031,39 +1031,61 @@ async function handleWebRequest(req) {
         const selectedDate = url.searchParams.get("date") || todayStr;
         const range = url.searchParams.get("range") || "day";
         const searchQ = (url.searchParams.get("q") || "").trim();
+
+        // Розрахунок календарного тижня (Пн–Нд) та повного місяця (1..останній день) для selectedDate
+        const selDtBase = new Date(`${selectedDate}T12:00:00Z`);
+        const selWdBase = Number.isNaN(selDtBase.getTime()) ? 1 : selDtBase.getUTCDay();
+        const diffToMon = selWdBase === 0 ? -6 : 1 - selWdBase;
+        const monDt = new Date(selDtBase.getTime());
+        monDt.setUTCDate(monDt.getUTCDate() + diffToMon);
+        const weekStart = monDt.toISOString().slice(0, 10);
+        const sunDt = new Date(monDt.getTime());
+        sunDt.setUTCDate(sunDt.getUTCDate() + 6);
+        const weekEnd = sunDt.toISOString().slice(0, 10);
+
+        const [selY, selM] = selectedDate.split("-").map(Number);
+        const monthPrefix = selectedDate.slice(0, 7);
+        const monthDaysCount = new Date(Date.UTC(selY, selM, 0)).getUTCDate();
+        const monthStart = `${monthPrefix}-01`;
+        const monthEnd = `${monthPrefix}-${String(monthDaysCount).padStart(2, "0")}`;
+
         let bookingsQuery = `bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc,id.asc`;
         if (searchQ) {
           const safe = searchQ.replace(/[(),*]/g, "");
           bookingsQuery = `bookings?or=(patient_name.ilike.*${encodeURIComponent(safe)}*,patient_phone.ilike.*${encodeURIComponent(safe)}*,code.ilike.*${encodeURIComponent(safe)}*)&order=visit_date.desc,visit_time.asc&limit=100`;
         } else if (range === "week") {
-          const dt = new Date(`${selectedDate}T12:00:00Z`);
-          dt.setUTCDate(dt.getUTCDate() + 6);
-          const endDate = dt.toISOString().slice(0, 10);
-          bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(selectedDate)}&visit_date=lte.${endDate}&order=visit_date.asc,visit_time.asc`;
+          bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(weekStart)}&visit_date=lte.${encodeURIComponent(weekEnd)}&order=visit_date.asc,visit_time.asc&limit=250`;
+        } else if (range === "month") {
+          bookingsQuery = `bookings?visit_date=gte.${encodeURIComponent(monthStart)}&visit_date=lte.${encodeURIComponent(monthEnd)}&order=visit_date.asc,visit_time.asc&limit=500`;
         } else if (range === "unpaid") {
           bookingsQuery = `bookings?visit_date=lte.${encodeURIComponent(todayStr)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&order=visit_date.desc,visit_time.asc&limit=150`;
         } else if (range === "all") {
           bookingsQuery = `bookings?order=visit_date.desc,visit_time.asc&limit=150`;
         }
 
-        const monthPrefix = selectedDate.slice(0, 7);
+        // Діапазон дат для візуального календаря
         const end14Dt = new Date(`${todayStr}T12:00:00Z`);
         end14Dt.setUTCDate(end14Dt.getUTCDate() + 13);
         const end14Str = end14Dt.toISOString().slice(0, 10);
 
-        const [rawBookings, callbacks, blocks, dayRows, monthRows, next14Bookings, sc, holterStore, dobMap, unpaidPastCand, allHolterCand] = await Promise.all([
+        const calFetchStart = range === "month" ? monthStart : range === "week" ? weekStart : todayStr;
+        const calFetchEnd = range === "month" ? monthEnd : range === "week" ? weekEnd : end14Str;
+        const blocksFetchStart = calFetchStart < todayStr ? calFetchStart : todayStr;
+
+        const [rawBookings, callbacks, allBlocks, dayRows, monthRows, calBookings, sc, holterStore, dobMap, unpaidPastCand, allHolterCand] = await Promise.all([
           sb(bookingsQuery),
           sb("callbacks?order=id.desc&limit=50"),
-          sb(`blocked_slots?block_date=gte.${todayStr}&order=block_date.asc,block_time.asc`),
+          sb(`blocked_slots?block_date=gte.${encodeURIComponent(blocksFetchStart)}&order=block_date.asc,block_time.asc`),
           sb(`bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc`),
           sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&select=id,service_id,status,payment_status,paid_amount,price,source`),
-          sb(`bookings?visit_date=gte.${todayStr}&visit_date=lte.${end14Str}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration`),
+          sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration`),
           getScheduleConfig(),
           getHolterStore(),
           getDobMap(),
           sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
           sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&service_id=eq.holter_12&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
         ]);
+        const blocks = allBlocks.filter((b) => b.block_date >= todayStr);
         const bookings = range === "unpaid"
           ? rawBookings.filter((b) => hasVisitPassed(b.visit_date, b.visit_time, todayStr, nowKyiv))
           : rawBookings;
@@ -1073,13 +1095,13 @@ async function handleWebRequest(req) {
         ).length;
 
         // Побудова візуальної сітки годин обраного дня (вільно / зайнято / закрито)
-        const selDt = new Date(`${selectedDate}T12:00:00Z`);
-        const selWd = Number.isNaN(selDt.getTime()) ? 1 : selDt.getUTCDay();
+        const selDt = selDtBase;
+        const selWd = selWdBase;
         let dayAllSlots = buildSlotsRange(sc.weekday_start, sc.weekday_end);
         if (selWd === 0) dayAllSlots = sc.sunday_open ? buildSlotsRange(sc.saturday_start, sc.saturday_end) : [];
         else if (selWd === 6) dayAllSlots = sc.saturday_open ? buildSlotsRange(sc.saturday_start, sc.saturday_end) : [];
 
-        const dayBlocks = blocks.filter((b) => b.block_date === selectedDate);
+        const dayBlocks = allBlocks.filter((b) => b.block_date === selectedDate);
         const fullDayBlock = dayBlocks.find((b) => b.block_time === "ALL") || null;
         const activeDayBookings = dayRows.filter((r) => r.status !== "cancelled" && r.status !== "no_show");
 
@@ -1117,34 +1139,63 @@ async function handleWebRequest(req) {
           return { time: t, state: "free" };
         });
 
-        // Зведення по 14 днях для кольорового міні-календаря
+        // Зведення для візуального календаря (14 днів / поточний тиждень Пн–Пт / повний місяць 1..31)
         const countsByDate = {};
-        for (const r of next14Bookings) {
+        for (const r of calBookings) {
           countsByDate[r.visit_date] = (countsByDate[r.visit_date] || 0) + 1;
         }
         const blocksByDate = {};
-        for (const b of blocks) {
+        for (const b of allBlocks) {
           if (!blocksByDate[b.block_date]) blocksByDate[b.block_date] = [];
           blocksByDate[b.block_date].push(b.block_time);
         }
 
-        const calendar14 = [];
-        for (let i = 0; i < 14; i++) {
-          const d = new Date(`${todayStr}T12:00:00Z`);
-          d.setUTCDate(d.getUTCDate() + i);
-          const iso = d.toISOString().slice(0, 10);
-          const wd = d.getUTCDay();
+        const makeCalItem = (iso, wd) => {
           const isWeekendOff = (wd === 0 && !sc.sunday_open) || (wd === 6 && !sc.saturday_open);
           const bList = blocksByDate[iso] || [];
           const isFullBlocked = bList.includes("ALL");
-          calendar14.push({
+          return {
             date: iso,
             wd,
             count: countsByDate[iso] || 0,
             blocked_count: bList.length,
             is_full_blocked: isFullBlocked,
+            is_weekend: isWeekendOff,
             is_closed: isWeekendOff || isFullBlocked,
-          });
+            is_today: iso === todayStr,
+          };
+        };
+
+        let calendarDays = [];
+        let calendarMode = "days14";
+
+        if (range === "week") {
+          const satIso = shiftIsoDate(weekStart, 5);
+          const sunIso = shiftIsoDate(weekStart, 6);
+          const showWeekends =
+            sc.saturday_open || sc.sunday_open ||
+            selWd === 0 || selWd === 6 ||
+            (countsByDate[satIso] || 0) > 0 || (countsByDate[sunIso] || 0) > 0;
+          const totalDays = showWeekends ? 7 : 5;
+          calendarMode = showWeekends ? "week7" : "week5";
+          for (let i = 0; i < totalDays; i++) {
+            const d = new Date(monDt.getTime());
+            d.setUTCDate(d.getUTCDate() + i);
+            calendarDays.push(makeCalItem(d.toISOString().slice(0, 10), d.getUTCDay()));
+          }
+        } else if (range === "month") {
+          calendarMode = "month";
+          for (let day = 1; day <= monthDaysCount; day++) {
+            const d = new Date(Date.UTC(selY, selM - 1, day, 12, 0, 0));
+            calendarDays.push(makeCalItem(d.toISOString().slice(0, 10), d.getUTCDay()));
+          }
+        } else {
+          calendarMode = "days14";
+          for (let i = 0; i < 14; i++) {
+            const d = new Date(`${todayStr}T12:00:00Z`);
+            d.setUTCDate(d.getUTCDate() + i);
+            calendarDays.push(makeCalItem(d.toISOString().slice(0, 10), d.getUTCDay()));
+          }
         }
 
         const summarize = (rows) => {
@@ -1185,6 +1236,7 @@ async function handleWebRequest(req) {
 
         return json({
           selected_date: selectedDate,
+          today_str: todayStr,
           range,
           bookings: attachDob(bookings, dobMap),
           callbacks,
@@ -1192,7 +1244,9 @@ async function handleWebRequest(req) {
           day_slots: daySlotsMap,
           day_is_closed: dayAllSlots.length === 0,
           full_day_block: fullDayBlock,
-          calendar_14: calendar14,
+          calendar_14: calendarDays,
+          calendar_days: calendarDays,
+          calendar_mode: calendarMode,
           stats_day: summarize(dayRows),
           stats_month: monthSummary,
           new_callbacks_count: callbacks.filter((c) => c.status === "new").length,

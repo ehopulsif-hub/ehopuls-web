@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261215" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216" />
 </head>
 <body>
 
@@ -110,6 +110,7 @@
             <div class="seg-group">
               <button type="button" class="seg-btn is-active" data-range="day">День</button>
               <button type="button" class="seg-btn" data-range="week">Тиждень</button>
+              <button type="button" class="seg-btn" data-range="month">Місяць</button>
               <button type="button" class="seg-btn" data-range="unpaid" id="unpaidFilterBtn">Не закриті</button>
               <button type="button" class="seg-btn" data-range="all">Усі</button>
             </div>
@@ -120,15 +121,24 @@
           </div>
         </div>
 
-        <!-- Visual 14-day Color Calendar & Interactive Day Slots -->
+        <!-- Visual Color Calendar (2 weeks / Week Mon-Fri / Full Month) & Interactive Day Slots -->
         <div class="cal-box" id="visualCalendarBox">
           <div class="cal-head">
-            <span class="cal-title">Календар на 2 тижні — оберіть день</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="cal-title" id="calBoxTitle">Календар на 2 тижні — оберіть день</span>
+              <div class="cal-nav-inline" id="calNavInline" style="display:none;">
+                <button type="button" class="btn btn--outline btn--sm" id="calPrevPeriodBtn" style="padding:3px 9px;font-size:0.78rem;">←</button>
+                <button type="button" class="btn btn--outline btn--sm" id="calNextPeriodBtn" style="padding:3px 9px;font-size:0.78rem;">→</button>
+              </div>
+            </div>
             <div class="cal-legend">
               <span><span class="legend-dot" style="background:var(--ok);"></span>Вільно</span>
               <span><span class="legend-dot" style="background:var(--pulse);"></span>Є записи</span>
               <span><span class="legend-dot" style="background:var(--warn);"></span>Закрито</span>
             </div>
+          </div>
+          <div class="cal-weekdays" id="adminCalWeekdays" style="display:none;">
+            <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span class="is-wknd">Сб</span><span class="is-wknd">Нд</span>
           </div>
           <div class="cal-strip" id="adminCalStrip"></div>
 
@@ -603,6 +613,7 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/admin.js?v=20261215"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216"></script>
+  <script src="/static/js/admin.js?v=20261216"></script>
 </body>
 </html>
