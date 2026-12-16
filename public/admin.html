@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216j" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216k" />
 </head>
 <body>
 
@@ -723,9 +723,42 @@
     </div>
   </div>
 
+  <!-- ─── Modal: Edit / Add Extra Services ─── -->
+  <div class="modal-backdrop" id="editServicesModal">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-head">
+        <h2>Змінити або додати процедури</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeEditSvcBtn">✕</button>
+      </div>
+      <p id="editSvcSummary" style="margin:0 0 14px;font-size:0.86rem;color:var(--ink-soft);"></p>
+      <form id="editServicesForm">
+        <div class="form-row">
+          <label class="label" for="esPrimaryService">Основна процедура *</label>
+          <select id="esPrimaryService" class="select" required></select>
+        </div>
+        <div class="form-row">
+          <label class="label">Додаткові процедури (за потреби поставте галочки)</label>
+          <div id="esExtrasList" class="extra-svc-list"></div>
+        </div>
+        <div class="extra-svc-total">
+          <span>Підсумкова сума візиту:</span>
+          <strong id="esTotalPrice" class="tabular">0 ₴</strong>
+        </div>
+        <p id="esPaidNote" style="display:none;margin:8px 0 0;font-size:0.78rem;color:var(--ok);">
+          ℹ️ Запис уже оплачено — після збереження оплачена сума оновиться автоматично.
+        </p>
+        <div id="esError" style="color:var(--pulse);font-size:0.84rem;margin:10px 0 0;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button type="button" class="btn btn--outline" id="cancelEditSvcBtn">Скасувати</button>
+          <button type="submit" class="btn btn--primary">Зберегти процедури</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216j"></script>
-  <script src="/static/js/admin.js?v=20261216j"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216k"></script>
+  <script src="/static/js/admin.js?v=20261216k"></script>
 </body>
 </html>

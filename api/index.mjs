@@ -403,10 +403,14 @@ function attachDob(rows, dobMap) {
   });
 }
 
+function isHolterBooking(b) {
+  return Boolean(b && (b.service_id === "holter_12" || String(b.service_name || "").includes("Холтер")));
+}
+
 function attachHolterFee(rows, store) {
   const byBk = (store && store.by_booking) || {};
   return (rows || []).map((r) => {
-    if (r.service_id !== "holter_12") return { ...r, skakun_fee: null, skakun_paid: false };
+    if (!isHolterBooking(r)) return { ...r, skakun_fee: null, skakun_paid: false };
     const rec = byBk[String(r.id)] || {};
     return { ...r, skakun_fee: Number(rec.fee || 0), skakun_paid: Boolean(rec.paid) };
   });
@@ -736,7 +740,7 @@ async function handleWebRequest(req) {
           : `visit_date=like.${encodeURIComponent(monthPrefix)}*`;
 
         const [holterBookings, rawStore] = await Promise.all([
-          sb(`bookings?service_id=eq.holter_12&${bkFilter}&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=2000`),
+          sb(`bookings?or=(service_id.eq.holter_12,service_name.ilike.*Холтер*)&${bkFilter}&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=2000`),
           getSetting("holter_payouts_json", "{}").catch(() => "{}"),
         ]);
         let store = { by_booking: {}, manual: [] };
@@ -829,7 +833,7 @@ async function handleWebRequest(req) {
             ? `visit_date=gte.${encodeURIComponent(fromD)}&visit_date=lte.${encodeURIComponent(toD)}`
             : `visit_date=like.${encodeURIComponent(monthPrefix)}*`;
           const holterBookings = await sb(
-            `bookings?service_id=eq.holter_12&${bkFilter}&status=not.in.(cancelled,no_show)&select=id&limit=2000`
+            `bookings?or=(service_id.eq.holter_12,service_name.ilike.*Холтер*)&${bkFilter}&status=not.in.(cancelled,no_show)&select=id&limit=2000`
           );
           for (const b of holterBookings) {
             const k = String(b.id);
@@ -914,7 +918,7 @@ async function handleWebRequest(req) {
         } catch {}
 
         const holterItems = rows
-          .filter((b) => b.service_id === "holter_12" && b.status !== "cancelled" && b.status !== "no_show")
+          .filter((b) => isHolterBooking(b) && b.status !== "cancelled" && b.status !== "no_show")
           .map((b) => {
             const rec = store.by_booking[String(b.id)] || {};
             return {
@@ -959,7 +963,7 @@ async function handleWebRequest(req) {
           getDobMap(),
         ]);
         const holterBookingFees = rows
-          .filter((b) => b.service_id === "holter_12" && b.status !== "cancelled" && b.status !== "no_show")
+          .filter((b) => isHolterBooking(b) && b.status !== "cancelled" && b.status !== "no_show")
           .reduce((s, b) => s + Number(store.by_booking[String(b.id)]?.fee || 0), 0);
         const holterManualFees = store.manual
           .filter((m) => {
@@ -1033,7 +1037,7 @@ async function handleWebRequest(req) {
         let holterCount = 0, skakunTotal = 0, skakunPaid = 0;
         const holterItems = [];
         for (const b of active) {
-          if (b.service_id === "holter_12") {
+          if (isHolterBooking(b)) {
             const rec = store.by_booking[String(b.id)] || {};
             const fee = Number(rec.fee || 0);
             const paid = Boolean(rec.paid);
@@ -1101,7 +1105,7 @@ async function handleWebRequest(req) {
 
         const buildHolterFeeAlert = (list) => {
           const missing = list.filter((b) => {
-            if (b.service_id !== "holter_12") return false;
+            if (!isHolterBooking(b)) return false;
             const rec = holterStore.by_booking[String(b.id)] || {};
             return !(Number(rec.fee) > 0);
           });
@@ -1237,13 +1241,13 @@ async function handleWebRequest(req) {
           sb("callbacks?order=id.desc&limit=50"),
           sb(`blocked_slots?block_date=gte.${encodeURIComponent(blocksFetchStart)}&order=block_date.asc,block_time.asc`),
           sb(`bookings?visit_date=eq.${encodeURIComponent(selectedDate)}&order=visit_time.asc`),
-          sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&select=id,service_id,status,payment_status,paid_amount,price,source`),
+          sb(`bookings?visit_date=like.${encodeURIComponent(monthPrefix)}*&select=id,service_id,service_name,status,payment_status,paid_amount,price,source`),
           sb(`bookings?visit_date=gte.${encodeURIComponent(calFetchStart)}&visit_date=lte.${encodeURIComponent(calFetchEnd)}&status=not.in.(cancelled,no_show)&select=visit_date,visit_time,duration,payment_status&limit=5000`),
           getScheduleConfig(),
           getHolterStore(),
           getDobMap(),
           sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
-          sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&service_id=eq.holter_12&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
+          sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&or=(service_id.eq.holter_12,service_name.ilike.*Холтер*)&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
         ]);
         const blocks = allBlocks.filter((b) => b.block_date >= todayStr);
         const bookings = range === "unpaid"
@@ -1438,7 +1442,7 @@ async function handleWebRequest(req) {
 
         const monthSummary = summarize(monthRows);
         const activeMonthHolters = monthRows.filter(
-          (r) => r.service_id === "holter_12" && r.status !== "cancelled" && r.status !== "no_show"
+          (r) => isHolterBooking(r) && r.status !== "cancelled" && r.status !== "no_show"
         );
         let skakunMonthTotal = 0;
         let skakunMonthPaid = 0;
@@ -1490,8 +1494,47 @@ async function handleWebRequest(req) {
         for (const k of ["status", "payment_status", "paid_amount", "notes", "visit_date", "visit_time"]) {
           if (body[k] !== undefined) updates[k] = body[k];
         }
+
+        // Зміна основної процедури та/або додавання додаткових процедур із автоперерахунком суми
+        if (body.service_id !== undefined || Array.isArray(body.extra_service_ids)) {
+          const cat = await loadCatalog();
+          const primaryId = String(body.service_id || existing.service_id || "").trim();
+          const primarySvc = cat.services.find((s) => s.id === primaryId);
+          if (!primarySvc) return json({ error: "Оберіть коректну основну послугу" }, 400);
+
+          const rawExtras = Array.isArray(body.extra_service_ids) ? body.extra_service_ids : [];
+          const seen = new Set([primarySvc.id]);
+          const extras = [];
+          for (const eid of rawExtras) {
+            const cleanId = String(eid || "").trim();
+            if (!cleanId || seen.has(cleanId)) continue;
+            const found = cat.services.find((s) => s.id === cleanId);
+            if (found) {
+              seen.add(found.id);
+              extras.push(found);
+            }
+          }
+
+          const allSvcs = [primarySvc, ...extras];
+          const newPrice = allSvcs.reduce((sum, s) => sum + Number(s.price || 0), 0);
+          const newName = allSvcs.map((s) => s.name).join(" + ");
+          const newDuration = allSvcs.some((s) => Number(s.duration || 30) >= 60) ? 60 : Number(primarySvc.duration || 30);
+
+          updates.service_id = primarySvc.id;
+          updates.service_name = newName;
+          updates.price = newPrice;
+          updates.duration = newDuration;
+
+          // Якщо запис уже оплачено — синхронізуємо суму оплати з новою сумою послуг
+          const effectivePay = updates.payment_status !== undefined ? updates.payment_status : existing.payment_status;
+          if ((effectivePay === "cash" || effectivePay === "card") && updates.paid_amount === undefined) {
+            updates.paid_amount = newPrice;
+          }
+        }
+
+        const effectivePrice = updates.price !== undefined ? updates.price : existing.price;
         if ((updates.payment_status === "cash" || updates.payment_status === "card") && updates.paid_amount === undefined) {
-          updates.paid_amount = existing.price;
+          updates.paid_amount = effectivePrice;
         } else if (updates.payment_status === "unpaid") {
           updates.paid_amount = 0;
         }
@@ -1523,7 +1566,7 @@ async function handleWebRequest(req) {
               const card = dayActive.filter((b) => b.payment_status === "card").reduce((s, b) => s + Number(b.paid_amount || 0), 0);
               const total = cash + card;
               const missingHolters = dayActive.filter(
-                (b) => b.service_id === "holter_12" && !(Number(holterStore.by_booking[String(b.id)]?.fee) > 0)
+                (b) => isHolterBooking(b) && !(Number(holterStore.by_booking[String(b.id)]?.fee) > 0)
               );
               const holterNote = missingHolters.length
                 ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => h.patient_name).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
@@ -2051,7 +2094,7 @@ async function runRemindersCron() {
         } catch {}
 
         const missingHolters = todayRows.filter((b) => {
-          if (b.service_id !== "holter_12") return false;
+          if (!isHolterBooking(b)) return false;
           const rec = holterByBooking[String(b.id)] || {};
           return !(Number(rec.fee) > 0);
         });
@@ -2097,7 +2140,7 @@ async function runRemindersCron() {
           `bookings?visit_date=lte.${encodeURIComponent(today)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=50`
         ),
         sbGet(
-          `bookings?visit_date=lte.${encodeURIComponent(today)}&service_id=eq.holter_12&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=50`
+          `bookings?visit_date=lte.${encodeURIComponent(today)}&or=(service_id.eq.holter_12,service_name.ilike.*Холтер*)&status=not.in.(cancelled,no_show)&order=visit_date.asc,visit_time.asc&limit=50`
         ),
       ]);
 

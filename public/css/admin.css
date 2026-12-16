@@ -1040,6 +1040,78 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   transition: box-shadow 0.3s ease;
 }
 
+.extra-svc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-warm);
+}
+
+.extra-svc-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  font-size: 0.84rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.extra-svc-item:hover {
+  border-color: var(--obsidian);
+}
+
+.extra-svc-item.is-checked {
+  border-color: var(--obsidian);
+  background: rgba(22, 35, 32, 0.04);
+}
+
+.extra-svc-item.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: var(--surface-warm);
+}
+
+.extra-svc-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.extra-svc-price {
+  font-weight: 700;
+  color: var(--obsidian);
+  white-space: nowrap;
+}
+
+.extra-svc-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(31, 107, 78, 0.08);
+  border: 1px solid rgba(31, 107, 78, 0.25);
+  font-size: 0.9rem;
+  color: var(--obsidian);
+}
+
+.extra-svc-total strong {
+  font-size: 1.15rem;
+  color: var(--ok);
+}
+
 .toast {
   position: fixed;
   top: 74px;

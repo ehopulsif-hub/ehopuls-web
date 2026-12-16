@@ -27,7 +27,12 @@
     activeTab: "schedule",
     dashboard: null,
     rescheduleTarget: null,
+    editServicesTarget: null,
   };
+
+  function isHolterBooking(b) {
+    return Boolean(b && (b.service_id === "holter_12" || String(b.service_name || "").includes("Холтер")));
+  }
 
   const UA_WD = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
   const UA_MON = ["січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"];
@@ -335,16 +340,6 @@
             </table>
           </div>
         `;
-        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.date = btn.dataset.date;
-            state.range = "day";
-            document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
-            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
-            loadDashboard();
-          });
-        });
       }
     } catch (ex) {
       console.error("Finance load error:", ex);
@@ -395,7 +390,7 @@
         : S.WARN;
 
       let skakunCell = { v: "—", s: tC };
-      if (b.service_id === "holter_12" && !isCanc) {
+      if (isHolterBooking(b) && !isCanc) {
         const feeNum = Number(b.skakun_fee || 0);
         skakunCell = feeNum > 0
           ? { v: feeNum, s: S.MONEY_DANGER }
@@ -865,49 +860,155 @@
       const S = X.S;
       const rows = data.bookings || [];
       const holters = data.holter_items || [];
-      const sub = `Медичний кабінет «ЕХО ПУЛЬС» · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
+      const sub = `Медичний кабінет «ЕХО ПУЛЬС» · Рік: ${year} · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
 
-      const headers = ["Місяць", "Візитів", "Готівка", "Карта / термінал", "Разом каса", "Холтери (Скакун О. З.)", "Чистий залишок"];
-      const b1 = X.makeBanner(`РІЧНИЙ ФІНАНСОВИЙ ЗВІТ «ЕХО ПУЛЬС» (${year})`, sub, headers.length);
-      const r1 = [...b1.rows, { h: 26, cells: headers.map((h) => ({ v: h, s: S.HEADER })) }];
+      const dayHeaders = ["Дата", "День", "Візитів", "Готівка", "Карта / термінал", "Разом каса", "Скакуну (Холтер)", "Чистий залишок", "Не закрито"];
+      const cols = [16, 12, 12, 16, 18, 17, 20, 18, 16];
+      const b1 = X.makeBanner(`ЕХО ПУЛЬС — ФІНАНСОВИЙ ЗВІТ ЗА ${year} РІК (ПОМІСЯЧНО)`, sub, dayHeaders.length);
+      const r1 = [...b1.rows];
+      const merges1 = [...b1.merges];
 
-      let yCnt = 0, yCash = 0, yCard = 0, yHolterFee = 0;
+      const monthSummaries = [];
+      let yDays = 0, yCnt = 0, yCash = 0, yCard = 0, yHolterFee = 0, yUnp = 0;
+
       for (let m = 1; m <= 12; m++) {
         const pref = `${year}-${String(m).padStart(2, "0")}`;
+        const mName = UA_MON_FULL[m - 1];
         const mActive = rows.filter((r) => String(r.visit_date || "").startsWith(pref) && r.status !== "cancelled" && r.status !== "no_show");
-        const mCash = mActive.filter((r) => r.payment_status === "cash").reduce((s, r) => s + Number(r.paid_amount || 0), 0);
-        const mCard = mActive.filter((r) => r.payment_status === "card").reduce((s, r) => s + Number(r.paid_amount || 0), 0);
-        const mFee = holters.filter((h) => String(h.visit_date || "").startsWith(pref)).reduce((s, h) => s + Number(h.fee || 0), 0);
-        const mTotal = mCash + mCard;
-        yCnt += mActive.length;
+        const mHolters = holters.filter((h) => String(h.visit_date || "").startsWith(pref));
+
+        const secRow = r1.length + 1;
+        r1.push({
+          h: 24,
+          cells: [{ v: `${mName.toUpperCase()} ${year}`, s: S.SECTION }, ...Array(dayHeaders.length - 1).fill({ v: "", s: S.SECTION })],
+        });
+        merges1.push(`A${secRow}:${X.colLetter(dayHeaders.length)}${secRow}`);
+        r1.push({ h: 25, cells: dayHeaders.map((h) => ({ v: h, s: S.HEADER })) });
+
+        const byDay = {};
+        const ensureDay = (dt) => {
+          if (!byDay[dt]) byDay[dt] = { date: dt, count: 0, cash: 0, card: 0, skakun: 0, unpaid: 0 };
+          return byDay[dt];
+        };
+        for (const r of mActive) {
+          const d = ensureDay(r.visit_date);
+          d.count += 1;
+          if (r.payment_status === "cash") d.cash += Number(r.paid_amount || 0);
+          else if (r.payment_status === "card") d.card += Number(r.paid_amount || 0);
+          else d.unpaid += Number(r.price || 0);
+        }
+        for (const h of mHolters) {
+          const d = ensureDay(h.visit_date);
+          d.skakun += Number(h.fee || 0);
+        }
+
+        const mDays = Object.values(byDay).sort((a, b) => a.date.localeCompare(b.date));
+        let mCnt = 0, mCash = 0, mCard = 0, mFee = 0, mUnp = 0;
+
+        if (!mDays.length) {
+          const empRow = r1.length + 1;
+          r1.push({
+            h: 22,
+            cells: [{ v: "Операцій у цьому місяці не було", s: S.CENTER }, ...Array(dayHeaders.length - 1).fill({ v: "", s: S.CENTER })],
+          });
+          merges1.push(`A${empRow}:${X.colLetter(dayHeaders.length)}${empRow}`);
+        } else {
+          mDays.forEach((d, idx) => {
+            const z = idx % 2 === 1;
+            const dtObj = new Date(`${d.date}T12:00:00Z`);
+            const wdName = Number.isNaN(dtObj.getTime()) ? "" : UA_WD[dtObj.getUTCDay()];
+            const dGross = d.cash + d.card;
+            const dNet = dGross - d.skakun;
+            mCnt += d.count;
+            mCash += d.cash;
+            mCard += d.card;
+            mFee += d.skakun;
+            mUnp += d.unpaid;
+            r1.push({
+              h: 21,
+              cells: [
+                { v: d.date, s: z ? S.CENTER_Z : S.CENTER },
+                { v: wdName, s: z ? S.CENTER_Z : S.CENTER },
+                { v: d.count, s: z ? S.INT_Z : S.INT },
+                { v: d.cash, s: z ? S.MONEY_Z : S.MONEY },
+                { v: d.card, s: z ? S.MONEY_Z : S.MONEY },
+                { v: dGross, s: z ? S.MONEY_Z : S.MONEY },
+                { v: d.skakun, s: d.skakun ? S.MONEY_DANGER : (z ? S.MONEY_Z : S.MONEY) },
+                { v: dNet, s: S.MONEY_OK },
+                { v: d.unpaid, s: d.unpaid ? S.WARN : (z ? S.MONEY_Z : S.MONEY) },
+              ],
+            });
+          });
+          const mGross = mCash + mCard;
+          r1.push({
+            h: 24,
+            cells: [
+              { v: `Разом за ${mName}`, s: S.TOTAL_LBL },
+              { v: `${mDays.length} дн.`, s: S.TOTAL_INT },
+              { v: mCnt, s: S.TOTAL_INT },
+              { v: mCash, s: S.TOTAL_MONEY },
+              { v: mCard, s: S.TOTAL_MONEY },
+              { v: mGross, s: S.TOTAL_MONEY },
+              { v: mFee, s: S.TOTAL_MONEY },
+              { v: mGross - mFee, s: S.NET_MONEY },
+              { v: mUnp, s: S.TOTAL_MONEY },
+            ],
+          });
+        }
+
+        r1.push({ h: 12, cells: [] });
+
+        const mGross = mCash + mCard;
+        monthSummaries.push({ name: mName, days: mDays.length, count: mCnt, cash: mCash, card: mCard, gross: mGross, fee: mFee, net: mGross - mFee, unpaid: mUnp });
+        yDays += mDays.length;
+        yCnt += mCnt;
         yCash += mCash;
         yCard += mCard;
         yHolterFee += mFee;
-        const z = m % 2 === 0;
+        yUnp += mUnp;
+      }
+
+      // Загальна підсумкова таблиця за рік нижче всіх 12 табличок
+      const sumSecRow = r1.length + 1;
+      r1.push({
+        h: 26,
+        cells: [{ v: `ЗАГАЛЬНИЙ ФІНАНСОВИЙ ПІДСУМОК ЗА ${year} РІК`, s: S.SECTION }, ...Array(dayHeaders.length - 1).fill({ v: "", s: S.SECTION })],
+      });
+      merges1.push(`A${sumSecRow}:${X.colLetter(dayHeaders.length)}${sumSecRow}`);
+      const sumHeaders = ["Місяць", "Робочих днів", "Візитів", "Готівка", "Карта / термінал", "Разом каса", "Скакуну (Холтер)", "Чистий залишок", "Не закрито"];
+      r1.push({ h: 26, cells: sumHeaders.map((h) => ({ v: h, s: S.HEADER })) });
+
+      monthSummaries.forEach((ms, idx) => {
+        const z = idx % 2 === 1;
         r1.push({
           h: 22,
           cells: [
-            { v: UA_MON_FULL[m - 1], s: z ? S.TEXT_Z : S.TEXT },
-            { v: mActive.length, s: z ? S.INT_Z : S.INT },
-            { v: mCash, s: z ? S.MONEY_Z : S.MONEY },
-            { v: mCard, s: z ? S.MONEY_Z : S.MONEY },
-            { v: mTotal, s: z ? S.MONEY_Z : S.MONEY },
-            { v: mFee, s: mFee ? S.MONEY_DANGER : (z ? S.MONEY_Z : S.MONEY) },
-            { v: mTotal - mFee, s: S.MONEY_OK },
+            { v: ms.name, s: z ? S.TEXT_Z : S.TEXT },
+            { v: ms.days, s: z ? S.INT_Z : S.INT },
+            { v: ms.count, s: z ? S.INT_Z : S.INT },
+            { v: ms.cash, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.card, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.gross, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.fee, s: ms.fee ? S.MONEY_DANGER : (z ? S.MONEY_Z : S.MONEY) },
+            { v: ms.net, s: S.MONEY_OK },
+            { v: ms.unpaid, s: ms.unpaid ? S.WARN : (z ? S.MONEY_Z : S.MONEY) },
           ],
         });
-      }
+      });
+
       const yGross = yCash + yCard;
       r1.push({
         h: 26,
         cells: [
           { v: `РАЗОМ ЗА ${year}`, s: S.TOTAL_LBL },
+          { v: `${yDays} дн.`, s: S.TOTAL_INT },
           { v: yCnt, s: S.TOTAL_INT },
           { v: yCash, s: S.TOTAL_MONEY },
           { v: yCard, s: S.TOTAL_MONEY },
           { v: yGross, s: S.TOTAL_MONEY },
           { v: yHolterFee, s: S.TOTAL_MONEY },
           { v: yGross - yHolterFee, s: S.NET_MONEY },
+          { v: yUnp, s: S.TOTAL_MONEY },
         ],
       });
 
@@ -925,11 +1026,11 @@
         ]
       );
 
-      X.downloadXlsx(`ehopuls-zvit-rik-${year}.xlsx`, [
-        { name: `Помісячна каса (${year})`, cols: [16, 12, 17, 19, 18, 22, 19], rows: r1, merges: b1.merges, freezeRow: 4 },
+      X.downloadXlsx(`ehopuls-fin-rik-pomisyachno-${year}.xlsx`, [
+        { name: `Фінанси по місяцях`, cols, rows: r1, merges: merges1, freezeRow: 3 },
         sh2,
       ]);
-      toast(`Річний Excel-звіт кабінету за ${year} завантажено!`);
+      toast(`Річний помісячний фінзвіт за ${year} завантажено!`);
     } catch (ex) {
       toast("Помилка експорту: " + ex.message);
     }
@@ -1337,16 +1438,6 @@
             </div>
           </div>
         `;
-        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.date = btn.dataset.date;
-            state.range = "day";
-            document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
-            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
-            loadDashboard();
-          });
-        });
       })
       .join("");
 
@@ -1393,9 +1484,9 @@
   }
 
   function buildReminderText(b) {
-    const prep = b.service_id === "echo_tee"
+    const prep = b.service_id === "echo_tee" || String(b.service_name || "").includes("ЧСЕХО")
       ? " Нагадуємо: ЧСЕХО проводиться строго натщесерце (не їсти за 6 год, не пити за 2 год)."
-      : b.service_id === "holter_12"
+      : isHolterBooking(b)
       ? " Перед візитом бажано прийняти душ і прийти у вільній бавовняній футболці."
       : "";
     return `Добрий день, ${b.patient_name}! Нагадуємо про ваш запис у кабінет «ЕХО ПУЛЬС» (вул. Гетьмана Мазепи, 89, навпроти міської лікарні): ${b.visit_date} о ${b.visit_time} — ${b.service_name}.${prep} За потреби телефонуйте: +380 (98) 071 96 21.`;
@@ -1453,6 +1544,7 @@
                 <a class="quick-chip js-copy-remind" data-text="${esc(reminder)}" href="https://t.me/+${esc(digits)}" target="_blank" rel="noopener" title="Скопіювати нагадування і відкрити Telegram">TG ↗</a>
                 <button type="button" class="quick-chip js-copy-only" data-text="${esc(reminder)}" title="Скопіювати текст нагадування для SMS/месенджера">📋 Текст</button>
                 <button type="button" class="quick-chip js-reschedule" data-id="${b.id}">📅 Перенести</button>
+                <button type="button" class="quick-chip js-edit-services" data-id="${b.id}" title="Змінити процедуру або додати додаткову">🩺 Послуги</button>
               </div>
             </div>
 
@@ -1479,16 +1571,6 @@
             </div>
           </article>
         `;
-        byDateWrap.querySelectorAll(".js-fin-open-day").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.date = btn.dataset.date;
-            state.range = "day";
-            document.getElementById("datePicker").value = state.date;
-            document.querySelectorAll("#tab-schedule .seg-btn[data-range]").forEach((b) => b.classList.toggle("is-active", b.dataset.range === "day"));
-            document.querySelector('.tab-btn[data-tab="schedule"]')?.click();
-            loadDashboard();
-          });
-        });
       })
       .join("");
 
@@ -1514,6 +1596,13 @@
       btn.addEventListener("click", () => {
         const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
         if (bk) openRescheduleModal(bk);
+      });
+    });
+
+    list.querySelectorAll(".js-edit-services").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
+        if (bk) openEditServicesModal(bk);
       });
     });
 
@@ -1884,6 +1973,88 @@
     state.rescheduleTarget = null;
   }
 
+  function syncEditServicesUi() {
+    const svcs = state.catalog?.services || [];
+    const primaryId = document.getElementById("esPrimaryService")?.value || "";
+    const primarySvc = svcs.find((s) => s.id === primaryId);
+    let total = Number(primarySvc?.price || 0);
+
+    document.querySelectorAll("#esExtrasList .js-es-extra").forEach((cb) => {
+      const item = cb.closest(".extra-svc-item");
+      const isPrimary = cb.value === primaryId;
+      cb.disabled = isPrimary;
+      if (isPrimary) cb.checked = false;
+      if (item) {
+        item.classList.toggle("is-disabled", isPrimary);
+        item.classList.toggle("is-checked", cb.checked && !isPrimary);
+      }
+      if (cb.checked && !isPrimary) {
+        const extraSvc = svcs.find((s) => s.id === cb.value);
+        total += Number(extraSvc?.price || 0);
+      }
+    });
+
+    const totalEl = document.getElementById("esTotalPrice");
+    if (totalEl) totalEl.textContent = fmtMoney(total);
+  }
+
+  function openEditServicesModal(bk) {
+    state.editServicesTarget = bk;
+    const svcs = state.catalog?.services || [];
+    const sumEl = document.getElementById("editSvcSummary");
+    if (sumEl) {
+      sumEl.textContent = `${bk.patient_name} · ${bk.visit_date} о ${bk.visit_time} (зараз: ${bk.service_name} — ${fmtMoney(bk.price)})`;
+    }
+
+    const selEl = document.getElementById("esPrimaryService");
+    selEl.innerHTML = svcs
+      .map((s) => `<option value="${esc(s.id)}">${esc(s.name)} — ${fmtMoney(s.price)}</option>`)
+      .join("");
+
+    const parts = String(bk.service_name || "").split(" + ").map((x) => x.trim()).filter(Boolean);
+    const matchedPrimary = svcs.find((s) => s.id === bk.service_id) || svcs.find((s) => s.name === parts[0]) || svcs[0];
+    if (matchedPrimary) selEl.value = matchedPrimary.id;
+
+    const preCheckedExtras = new Set();
+    for (const extraName of parts.slice(1)) {
+      const found = svcs.find((s) => s.name === extraName && s.id !== selEl.value);
+      if (found) preCheckedExtras.add(found.id);
+    }
+
+    const listEl = document.getElementById("esExtrasList");
+    listEl.innerHTML = svcs
+      .map((s) => {
+        const checked = preCheckedExtras.has(s.id) ? "checked" : "";
+        return `
+          <label class="extra-svc-item">
+            <span class="extra-svc-item-left">
+              <input type="checkbox" class="js-es-extra" value="${esc(s.id)}" ${checked} />
+              <span>${esc(s.name)}</span>
+            </span>
+            <span class="extra-svc-price tabular">+${fmtMoney(s.price)}</span>
+          </label>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".js-es-extra").forEach((cb) => {
+      cb.addEventListener("change", syncEditServicesUi);
+    });
+
+    const paidNote = document.getElementById("esPaidNote");
+    if (paidNote) {
+      paidNote.style.display = (bk.payment_status === "cash" || bk.payment_status === "card") ? "block" : "none";
+    }
+    document.getElementById("esError").style.display = "none";
+    syncEditServicesUi();
+    document.getElementById("editServicesModal").classList.add("is-open");
+  }
+
+  function closeEditServicesModal() {
+    document.getElementById("editServicesModal").classList.remove("is-open");
+    state.editServicesTarget = null;
+  }
+
   async function exportMonthCsv() {
     let fromDate, toDate, periodTitle, fileTag;
     if (state.range === "day") {
@@ -1929,7 +2100,7 @@
         const active = b.status !== "cancelled" && b.status !== "no_show";
         if (!active) continue;
         activeCount += 1;
-        if (b.service_id === "holter_12") holterCount += 1;
+        if (isHolterBooking(b)) holterCount += 1;
         const paid = Number(b.paid_amount || 0);
         if (b.payment_status === "cash") totalCash += paid;
         else if (b.payment_status === "card") totalCard += paid;
@@ -1973,62 +2144,213 @@
       const rows = data.bookings || [];
       const sub = `Медичний кабінет «ЕХО ПУЛЬС» · Рік: ${year} · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
 
-      const h1 = ["Місяць", "Активних візитів", "Із сайту", "По телефону", "Холтерів", "Скасовано / Не прийшли"];
-      const b1 = X.makeBanner(`ЕХО ПУЛЬС — СТАТИСТИКА ПАЦІЄНТІВ ЗА ${year} РІК (ПОМІСЯЧНО)`, sub, h1.length);
-      const r1 = [...b1.rows, { h: 28, cells: h1.map((h) => ({ v: h, s: S.HEADER })) }];
+      const payLabels = { unpaid: "Не закрито", cash: "Готівка", card: "Карта" };
+      const headers = [
+        "Код", "Дата", "Час", "Трив.", "ПІБ пацієнта", "Дата народження",
+        "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума", "Скакун О. З. (Холтер)", "Примітка",
+      ];
+      const cols = [13, 13, 8, 9, 34, 19, 18, 42, 11, 15, 14, 15, 20, 34];
+      const colCount = headers.length;
+      const lastColL = X.colLetter(colCount);
 
-      let yAct = 0, yWeb = 0, yPh = 0, yHlt = 0, yCanc = 0;
+      const banner = X.makeBanner(`ЕХО ПУЛЬС — ЖУРНАЛ ПАЦІЄНТІВ ЗА ${year} РІК (ПОМІСЯЧНО)`, sub, colCount);
+      const outRows = [...banner.rows];
+      const merges = [...banner.merges];
+
+      const monthSummaries = [];
+      let yAct = 0, yWeb = 0, yPh = 0, yHlt = 0, yCanc = 0, yCash = 0, yCard = 0, yUnp = 0, ySkakun = 0;
+
       for (let m = 1; m <= 12; m++) {
         const pref = `${year}-${String(m).padStart(2, "0")}`;
+        const mName = UA_MON_FULL[m - 1];
         const mAll = rows.filter((r) => String(r.visit_date || "").startsWith(pref));
         const mAct = mAll.filter((r) => r.status !== "cancelled" && r.status !== "no_show");
         const mCanc = mAll.length - mAct.length;
         const mWeb = mAct.filter((r) => r.source !== "phone").length;
         const mPh = mAct.filter((r) => r.source === "phone").length;
-        const mHlt = mAct.filter((r) => r.service_id === "holter_12").length;
+        const mHlt = mAct.filter((r) => isHolterBooking(r)).length;
+
+        let mCash = 0, mCard = 0, mUnp = 0, mSkakun = 0;
+        for (const r of mAct) {
+          if (r.payment_status === "cash") mCash += Number(r.paid_amount || 0);
+          else if (r.payment_status === "card") mCard += Number(r.paid_amount || 0);
+          else mUnp += Number(r.price || 0);
+          if (isHolterBooking(r)) mSkakun += Number(r.skakun_fee || 0);
+        }
+        const mGross = mCash + mCard;
+
+        // Заголовок місячної таблички
+        const secR = outRows.length + 1;
+        outRows.push({
+          h: 24,
+          cells: [{ v: `${mName.toUpperCase()} ${year}`, s: S.SECTION }, ...Array(colCount - 1).fill({ v: "", s: S.SECTION })],
+        });
+        merges.push(`A${secR}:${lastColL}${secR}`);
+        outRows.push({ h: 26, cells: headers.map((h) => ({ v: h, s: S.HEADER })) });
+
+        if (!mAll.length) {
+          const empR = outRows.length + 1;
+          outRows.push({
+            h: 22,
+            cells: [{ v: "Записів у цьому місяці не було", s: S.CENTER }, ...Array(colCount - 1).fill({ v: "", s: S.CENTER })],
+          });
+          merges.push(`A${empR}:${lastColL}${empR}`);
+        } else {
+          mAll.forEach((b, idx) => {
+            const z = idx % 2 === 1;
+            const tL = z ? S.TEXT_Z : S.TEXT;
+            const tC = z ? S.CENTER_Z : S.CENTER;
+            const tM = z ? S.MONEY_Z : S.MONEY;
+            const isCanc = b.status === "cancelled" || b.status === "no_show";
+            const stStyle = isCanc ? S.DANGER : (b.status === "completed" || b.status === "confirmed" ? S.OK : tC);
+            const payStyle = isCanc
+              ? S.DANGER
+              : b.payment_status === "cash" || b.payment_status === "card"
+              ? S.OK
+              : S.WARN;
+
+            let skakunCell = { v: "—", s: tC };
+            if (isHolterBooking(b) && !isCanc) {
+              const feeNum = Number(b.skakun_fee || 0);
+              skakunCell = feeNum > 0
+                ? { v: feeNum, s: S.MONEY_DANGER }
+                : { v: "Не вказано", s: S.WARN };
+            }
+
+            const rowH = calcExcelRowHeight(
+              [b.code, b.visit_date, b.visit_time, "", b.patient_name, "", b.patient_phone, b.service_name, "", "", "", "", "", b.notes],
+              cols,
+              24
+            );
+
+            outRows.push({
+              h: rowH,
+              cells: [
+                { v: b.code || "", s: tC },
+                { v: b.visit_date || "", s: tC },
+                { v: b.visit_time || "", s: tC },
+                { v: `${b.duration || 30} хв`, s: tC },
+                { v: b.patient_name || "", s: tL },
+                { v: fmtDob(b.birth_date, b.age), s: tC },
+                { v: b.patient_phone || "", s: tC },
+                { v: b.service_name || "", s: tL },
+                { v: b.source === "phone" ? "Телефон" : "Сайт", s: tC },
+                { v: STATUS_LABELS[b.status] || b.status || "", s: stStyle },
+                { v: isCanc ? "—" : (payLabels[b.payment_status] || b.payment_status || ""), s: payStyle },
+                { v: Number(b.paid_amount || 0), s: tM },
+                skakunCell,
+                { v: b.notes || "", s: tL },
+              ],
+            });
+          });
+
+          // Підсумок по місяцю
+          const totR = outRows.length + 1;
+          const mLabel = `Разом за ${mName}: ${mAct.length} активн. візитів (Сайт: ${mWeb}, Тел.: ${mPh}${mHlt ? `, Холтерів: ${mHlt}` : ""}${mCanc ? `, Скасов.: ${mCanc}` : ""})`;
+          const mNote = `Готівка: ${mCash.toLocaleString("uk-UA")} · Карта: ${mCard.toLocaleString("uk-UA")}${mUnp ? ` · Не закр.: ${mUnp.toLocaleString("uk-UA")}` : ""}`;
+          outRows.push({
+            h: 24,
+            cells: [
+              { v: mLabel, s: S.TOTAL_LBL },
+              ...Array(10).fill({ v: "", s: S.TOTAL_LBL }),
+              { v: mGross, s: S.TOTAL_MONEY },
+              { v: mSkakun, s: S.TOTAL_MONEY },
+              { v: mNote, s: S.TOTAL_LBL },
+            ],
+          });
+          merges.push(`A${totR}:K${totR}`);
+        }
+
+        outRows.push({ h: 12, cells: [] });
+
+        monthSummaries.push({ name: mName, act: mAct.length, web: mWeb, ph: mPh, hlt: mHlt, canc: mCanc, cash: mCash, card: mCard, gross: mGross, skakun: mSkakun, unp: mUnp });
         yAct += mAct.length;
         yWeb += mWeb;
         yPh += mPh;
         yHlt += mHlt;
         yCanc += mCanc;
-        const z = m % 2 === 0;
-        r1.push({
-          h: 23,
-          cells: [
-            { v: UA_MON_FULL[m - 1], s: z ? S.TEXT_Z : S.TEXT },
-            { v: mAct.length, s: z ? S.INT_Z : S.INT },
-            { v: mWeb, s: z ? S.INT_Z : S.INT },
-            { v: mPh, s: z ? S.INT_Z : S.INT },
-            { v: mHlt, s: z ? S.INT_Z : S.INT },
-            { v: mCanc, s: z ? S.INT_Z : S.INT },
-          ],
-        });
+        yCash += mCash;
+        yCard += mCard;
+        yUnp += mUnp;
+        ySkakun += mSkakun;
       }
-      r1.push({
+
+      // Загальна підсумкова таблиця за рік нижче всіх 12 табличок
+      const sumSecR = outRows.length + 1;
+      outRows.push({
+        h: 26,
+        cells: [{ v: `ЗАГАЛЬНИЙ ПІДСУМОК ПО ПАЦІЄНТАХ ЗА ${year} РІК`, s: S.SECTION }, ...Array(colCount - 1).fill({ v: "", s: S.SECTION })],
+      });
+      merges.push(`A${sumSecR}:${lastColL}${sumSecR}`);
+
+      const sumHdrR = outRows.length + 1;
+      outRows.push({
         h: 26,
         cells: [
-          { v: `РАЗОМ ЗА ${year}`, s: S.TOTAL_LBL },
-          { v: yAct, s: S.TOTAL_INT },
-          { v: yWeb, s: S.TOTAL_INT },
-          { v: yPh, s: S.TOTAL_INT },
-          { v: yHlt, s: S.TOTAL_INT },
-          { v: yCanc, s: S.TOTAL_INT },
+          { v: "Місяць", s: S.HEADER }, { v: "", s: S.HEADER },
+          { v: "Візитів", s: S.HEADER }, { v: "", s: S.HEADER },
+          { v: "Джерело (Сайт / Телефон)", s: S.HEADER },
+          { v: "Із сайту", s: S.HEADER },
+          { v: "По телефону", s: S.HEADER },
+          { v: "Скасовано / Холтери", s: S.HEADER },
+          { v: "Холтерів", s: S.HEADER },
+          { v: "Готівка", s: S.HEADER },
+          { v: "Карта", s: S.HEADER },
+          { v: "Оплачено", s: S.HEADER },
+          { v: "Скакун О. З.", s: S.HEADER },
+          { v: "Не закрито", s: S.HEADER },
         ],
       });
+      merges.push(`A${sumHdrR}:B${sumHdrR}`, `C${sumHdrR}:D${sumHdrR}`);
 
-      const sh2 = buildBookingsSheet(
-        `Журнал (${year})`,
-        `ЕХО ПУЛЬС — ЖУРНАЛ ПАЦІЄНТІВ ЗА ${year} РІК`,
-        sub,
-        rows,
-        [{ label: `Усього активних візитів за ${year}`, amount: yAct, isCount: true, note: `Холтерів: ${yHlt}` }]
-      );
+      monthSummaries.forEach((ms, idx) => {
+        const z = idx % 2 === 1;
+        const rIdx = outRows.length + 1;
+        outRows.push({
+          h: 22,
+          cells: [
+            { v: ms.name, s: z ? S.TEXT_Z : S.TEXT }, { v: "", s: z ? S.TEXT_Z : S.TEXT },
+            { v: ms.act, s: z ? S.INT_Z : S.INT }, { v: "", s: z ? S.INT_Z : S.INT },
+            { v: `Сайт: ${ms.web} · Телефон: ${ms.ph}`, s: z ? S.TEXT_Z : S.TEXT },
+            { v: ms.web, s: z ? S.INT_Z : S.INT },
+            { v: ms.ph, s: z ? S.INT_Z : S.INT },
+            { v: `Холтерів: ${ms.hlt} · Скасовано: ${ms.canc}`, s: z ? S.TEXT_Z : S.TEXT },
+            { v: ms.hlt, s: z ? S.INT_Z : S.INT },
+            { v: ms.cash, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.card, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.gross, s: z ? S.MONEY_Z : S.MONEY },
+            { v: ms.skakun, s: ms.skakun ? S.MONEY_DANGER : (z ? S.MONEY_Z : S.MONEY) },
+            { v: ms.unp, s: ms.unp ? S.WARN : (z ? S.MONEY_Z : S.MONEY) },
+          ],
+        });
+        merges.push(`A${rIdx}:B${rIdx}`, `C${rIdx}:D${rIdx}`);
+      });
 
-      X.downloadXlsx(`ehopuls-patsiyenty-rik-${year}.xlsx`, [
-        { name: `Помісячно (${year})`, cols: [18, 18, 14, 15, 14, 24], rows: r1, merges: b1.merges, freezeRow: 4 },
-        sh2,
+      const grandR = outRows.length + 1;
+      const yGross = yCash + yCard;
+      outRows.push({
+        h: 26,
+        cells: [
+          { v: `РАЗОМ ЗА ${year}`, s: S.TOTAL_LBL }, { v: "", s: S.TOTAL_LBL },
+          { v: yAct, s: S.TOTAL_INT }, { v: "", s: S.TOTAL_INT },
+          { v: `Сайт: ${yWeb} · Телефон: ${yPh}`, s: S.TOTAL_LBL },
+          { v: yWeb, s: S.TOTAL_INT },
+          { v: yPh, s: S.TOTAL_INT },
+          { v: `Холтерів: ${yHlt} · Скасовано: ${yCanc}`, s: S.TOTAL_LBL },
+          { v: yHlt, s: S.TOTAL_INT },
+          { v: yCash, s: S.TOTAL_MONEY },
+          { v: yCard, s: S.TOTAL_MONEY },
+          { v: yGross, s: S.TOTAL_MONEY },
+          { v: ySkakun, s: S.TOTAL_MONEY },
+          { v: yUnp, s: S.TOTAL_MONEY },
+        ],
+      });
+      merges.push(`A${grandR}:B${grandR}`, `C${grandR}:D${grandR}`);
+
+      X.downloadXlsx(`ehopuls-patsiyenty-rik-pomisyachno-${year}.xlsx`, [
+        { name: `Пацієнти по місяцях`, cols, rows: outRows, merges, freezeRow: 3 },
       ]);
-      toast(`Річний журнал пацієнтів за ${year} завантажено!`);
+      toast(`Помісячний журнал пацієнтів за ${year} завантажено!`);
     } catch (ex) {
       toast("Помилка експорту: " + ex.message);
     }
@@ -2230,6 +2552,42 @@
         document.getElementById("datePicker").value = newDate;
         toast(`Запис перенесено на ${newDate} о ${newTime}!`);
         loadDashboard();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+      }
+    });
+
+    document.getElementById("closeEditSvcBtn")?.addEventListener("click", closeEditServicesModal);
+    document.getElementById("cancelEditSvcBtn")?.addEventListener("click", closeEditServicesModal);
+    document.getElementById("editServicesModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "editServicesModal") closeEditServicesModal();
+    });
+    document.getElementById("esPrimaryService")?.addEventListener("change", syncEditServicesUi);
+    document.getElementById("editServicesForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("esError");
+      err.style.display = "none";
+      const bk = state.editServicesTarget;
+      const primaryId = document.getElementById("esPrimaryService").value;
+      const extraIds = [...document.querySelectorAll("#esExtrasList .js-es-extra:checked")]
+        .map((cb) => cb.value)
+        .filter((id) => id && id !== primaryId);
+      if (!bk || !primaryId) {
+        err.textContent = "Оберіть основну процедуру";
+        err.style.display = "block";
+        return;
+      }
+      try {
+        await api(`/api/admin/bookings/${bk.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ service_id: primaryId, extra_service_ids: extraIds }),
+        });
+        closeEditServicesModal();
+        toast("Процедури та суму візиту оновлено!");
+        await loadDashboard();
+        if (state.finData || state.activeTab === "finance") loadFinance();
+        if (state.holterData || primaryId === "holter_12" || extraIds.includes("holter_12") || isHolterBooking(bk)) loadHolter();
       } catch (ex) {
         err.textContent = ex.message;
         err.style.display = "block";
