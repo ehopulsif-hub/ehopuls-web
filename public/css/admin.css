@@ -219,7 +219,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 /* ─── Tabs ─── */
 .tabs {
   display: flex;
-  gap: 8px;
+  gap: 5px;
   flex-wrap: wrap;
   margin-bottom: 20px;
   border-bottom: 1px solid var(--line);
@@ -230,14 +230,14 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   background: transparent;
   border: 1px solid transparent;
   color: var(--ink-soft);
-  padding: 9px 16px;
+  padding: 8px 13px;
   border-radius: 999px;
-  font-size: 0.86rem;
+  font-size: 0.83rem;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .tab-btn:hover { background: rgba(0, 0, 0, 0.04); color: var(--ink); }

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216g" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216h" />
 </head>
 <body>
 
@@ -180,11 +180,13 @@
             </div>
           </div>
           <div class="toolbar-group">
-            <input type="date" id="finFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
-            <span style="color:var(--ink-muted);">—</span>
-            <input type="date" id="finTo" class="input tabular" style="width:auto;padding:7px 10px;" />
-            <button type="button" class="btn btn--outline btn--sm" id="finApplyBtn">Показати</button>
-            <button type="button" class="btn btn--primary btn--sm" id="exportFinanceCsvBtn">📥 Excel за період</button>
+            <div class="toolbar-group" id="finCustomRange" style="display:none;">
+              <input type="date" id="finFrom" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <span style="color:var(--ink-muted);">—</span>
+              <input type="date" id="finTo" class="input tabular" style="width:auto;padding:7px 10px;" />
+              <button type="button" class="btn btn--outline btn--sm" id="finApplyBtn">Показати</button>
+            </div>
+            <button type="button" class="btn btn--primary btn--sm" id="exportFinanceCsvBtn">📥 Excel · Місяць</button>
           </div>
         </div>
 
@@ -722,7 +724,7 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216g"></script>
-  <script src="/static/js/admin.js?v=20261216g"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216h"></script>
+  <script src="/static/js/admin.js?v=20261216h"></script>
 </body>
 </html>

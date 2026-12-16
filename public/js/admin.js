@@ -178,10 +178,12 @@
     const tEl = document.getElementById("finTo");
     const lbl = document.getElementById("finPeriodLabel");
     const nav = document.getElementById("finPeriodNav");
+    const cust = document.getElementById("finCustomRange");
     if (fEl) fEl.value = state.finFrom;
     if (tEl) tEl.value = state.finTo;
     if (lbl) lbl.textContent = state.finLabel;
     if (nav) nav.style.display = state.finMode === "custom" ? "none" : "inline-flex";
+    if (cust) cust.style.display = state.finMode === "custom" ? "flex" : "none";
     document.querySelectorAll(".js-fin-mode").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.mode === state.finMode);
     });
