@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216h" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261216j" />
 </head>
 <body>
 
@@ -124,8 +124,8 @@
             </div>
             <button type="button" class="btn btn--outline btn--sm" id="openUnplannedBtn" title="Запис у вихідний день, неробочу годину або заднім числом">⚡ Позаплановий</button>
             <button type="button" class="btn btn--outline btn--sm" id="sendTomorrowRemindersBtn" title="Надіслати в Telegram список пацієнтів на обрану в календарі дату">🔔 Список дня в TG</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportCsvBtn" title="Завантажити звіт в Excel за обраний день, тиждень, місяць або період">📥 Excel · Місяць</button>
-            <button type="button" class="btn btn--outline btn--sm" id="exportYearCsvBtn" title="Помісячний річний звіт каси та всіх візитів у Excel">📊 Рік</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportCsvBtn" title="Завантажити звіт в Excel за обраний день, тиждень, місяць, рік або період">📥 Excel · Місяць</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportYearCsvBtn" title="Помісячний річний звіт (Січень–Грудень) та всі візити у Excel">📊 Рік (помісячно)</button>
           </div>
         </div>
 
@@ -187,6 +187,7 @@
               <button type="button" class="btn btn--outline btn--sm" id="finApplyBtn">Показати</button>
             </div>
             <button type="button" class="btn btn--primary btn--sm" id="exportFinanceCsvBtn">📥 Excel · Місяць</button>
+            <button type="button" class="btn btn--outline btn--sm" id="exportFinanceYearBtn" title="Помісячний річний фінансовий звіт (Січень–Грудень) у Excel">📊 Рік (помісячно)</button>
           </div>
         </div>
 
@@ -724,7 +725,7 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216h"></script>
-  <script src="/static/js/admin.js?v=20261216h"></script>
+  <script src="/static/js/xlsx-export.js?v=20261216j"></script>
+  <script src="/static/js/admin.js?v=20261216j"></script>
 </body>
 </html>

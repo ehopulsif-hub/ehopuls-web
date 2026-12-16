@@ -403,6 +403,15 @@ function attachDob(rows, dobMap) {
   });
 }
 
+function attachHolterFee(rows, store) {
+  const byBk = (store && store.by_booking) || {};
+  return (rows || []).map((r) => {
+    if (r.service_id !== "holter_12") return { ...r, skakun_fee: null, skakun_paid: false };
+    const rec = byBk[String(r.id)] || {};
+    return { ...r, skakun_fee: Number(rec.fee || 0), skakun_paid: Boolean(rec.paid) };
+  });
+}
+
 async function getHolterStore() {
   try {
     const raw = await getSetting("holter_payouts_json", "{}");
@@ -890,9 +899,10 @@ async function handleWebRequest(req) {
 
       if (method === "GET" && path === "/api/admin/export-year") {
         const yearStr = (url.searchParams.get("year") || uaNowParts().dateStr.slice(0, 4)).slice(0, 4);
-        const [rows, rawStore] = await Promise.all([
+        const [rows, rawStore, dobMap] = await Promise.all([
           sb(`bookings?visit_date=like.${encodeURIComponent(yearStr)}-*&order=visit_date.asc,visit_time.asc&limit=5000`),
           getSetting("holter_payouts_json", "{}").catch(() => "{}"),
+          getDobMap(),
         ]);
         let store = { by_booking: {}, manual: [] };
         try {
@@ -931,7 +941,7 @@ async function handleWebRequest(req) {
           }
         }
         holterItems.sort((a, b) => a.visit_date.localeCompare(b.visit_date));
-        return json({ year: yearStr, bookings: rows, holter_items: holterItems });
+        return json({ year: yearStr, bookings: attachHolterFee(attachDob(rows, dobMap), store), holter_items: holterItems });
       }
 
       if (method === "GET" && path === "/api/admin/export") {
@@ -961,7 +971,7 @@ async function handleWebRequest(req) {
           month: monthPrefix,
           from: useRange ? fromParam : `${monthPrefix}-01`,
           to: useRange ? toParam : `${monthPrefix}-31`,
-          bookings: attachDob(rows, dobMap),
+          bookings: attachHolterFee(attachDob(rows, dobMap), store),
           skakun_total: holterBookingFees + holterManualFees,
         });
       }
@@ -977,7 +987,7 @@ async function handleWebRequest(req) {
           getDobMap(),
         ]);
 
-        const enriched = attachDob(rows, dobMap);
+        const enriched = attachHolterFee(attachDob(rows, dobMap), store);
         const active = enriched.filter((r) => r.status !== "cancelled" && r.status !== "no_show");
 
         let cash = 0, card = 0, unpaid = 0, webCount = 0, phoneCount = 0;

@@ -371,9 +371,9 @@
     const payLabels = { unpaid: "Не закрито", cash: "Готівка", card: "Карта" };
     const headers = [
       "Код", "Дата", "Час", "Трив.", "ПІБ пацієнта", "Дата народження",
-      "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума", "Примітка",
+      "Телефон", "Послуга", "Джерело", "Статус", "Оплата", "Сума", "Скакун О. З. (Холтер)", "Примітка",
     ];
-    const cols = [13, 13, 8, 9, 34, 19, 18, 42, 11, 15, 14, 15, 34];
+    const cols = [13, 13, 8, 9, 34, 19, 18, 42, 11, 15, 14, 15, 20, 34];
     const banner = X.makeBanner(title, subtitle, headers.length);
     const outRows = [
       ...banner.rows,
@@ -394,8 +394,16 @@
         ? S.OK
         : S.WARN;
 
+      let skakunCell = { v: "—", s: tC };
+      if (b.service_id === "holter_12" && !isCanc) {
+        const feeNum = Number(b.skakun_fee || 0);
+        skakunCell = feeNum > 0
+          ? { v: feeNum, s: S.MONEY_DANGER }
+          : { v: "Не вказано", s: S.WARN };
+      }
+
       const rowH = calcExcelRowHeight(
-        [b.code, b.visit_date, b.visit_time, "", b.patient_name, "", b.patient_phone, b.service_name, "", "", "", "", b.notes],
+        [b.code, b.visit_date, b.visit_time, "", b.patient_name, "", b.patient_phone, b.service_name, "", "", "", "", "", b.notes],
         cols,
         24
       );
@@ -415,6 +423,7 @@
           { v: STATUS_LABELS[b.status] || b.status || "", s: stStyle },
           { v: isCanc ? "—" : (payLabels[b.payment_status] || b.payment_status || ""), s: payStyle },
           { v: Number(b.paid_amount || 0), s: tM },
+          skakunCell,
           { v: b.notes || "", s: tL },
         ],
       });
@@ -435,15 +444,15 @@
       for (const sr of summaryRows) {
         const rIdx = outRows.length + 1;
         const lblS = sr.net ? S.NET_LBL : S.TOTAL_LBL;
-        const valS = sr.net ? S.NET_MONEY : S.TOTAL_MONEY;
+        const valS = sr.isCount ? S.TOTAL_INT : (sr.net ? S.NET_MONEY : S.TOTAL_MONEY);
         const noteS = sr.net ? S.NET_LBL : S.TOTAL_LBL;
         const rowCells = [];
         for (let i = 0; i < 8; i++) rowCells.push({ v: "", s: 0 });
         rowCells.push({ v: sr.label, s: lblS }, { v: "", s: lblS }, { v: "", s: lblS });
         rowCells.push({ v: Number(sr.amount || 0), s: valS });
-        rowCells.push({ v: sr.note || "", s: noteS });
+        rowCells.push({ v: sr.note || "", s: noteS }, { v: "", s: noteS });
         outRows.push({ h: 24, cells: rowCells });
-        merges.push(`I${rIdx}:K${rIdx}`);
+        merges.push(`I${rIdx}:K${rIdx}`, `M${rIdx}:N${rIdx}`);
       }
     }
 
@@ -848,8 +857,8 @@
     }
   }
 
-  async function exportClinicYearCsv() {
-    const year = state.date.slice(0, 4);
+  async function exportClinicYearCsv(explicitYear) {
+    const year = String(explicitYear || state.date.slice(0, 4)).slice(0, 4);
     try {
       const data = await api(`/api/admin/export-year?year=${encodeURIComponent(year)}`);
       const X = window.EhoXlsx;
@@ -1876,9 +1885,6 @@
   }
 
   async function exportMonthCsv() {
-    if (state.range === "year") {
-      return exportClinicYearCsv();
-    }
     let fromDate, toDate, periodTitle, fileTag;
     if (state.range === "day") {
       fromDate = state.date;
@@ -1891,6 +1897,12 @@
       toDate = wb.to;
       periodTitle = `тиждень ${wb.label}`;
       fileTag = `tyzhden-${wb.from}_${wb.to}`;
+    } else if (state.range === "year") {
+      const yb = computePeriodBounds("year", state.date);
+      fromDate = yb.from;
+      toDate = yb.to;
+      periodTitle = yb.label;
+      fileTag = state.date.slice(0, 4);
     } else if (state.range === "custom") {
       fromDate = state.schedFrom;
       toDate = state.schedTo;
@@ -1912,89 +1924,111 @@
       const rows = data.bookings || [];
       const sub = `Медичний кабінет «ЕХО ПУЛЬС» · ${periodTitle} (${fromDate} — ${toDate}) · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
 
-      let totalCash = 0, totalCard = 0, totalUnpaid = 0, activeCount = 0;
-      const svcMap = {};
+      let totalCash = 0, totalCard = 0, totalUnpaid = 0, activeCount = 0, holterCount = 0;
       for (const b of rows) {
         const active = b.status !== "cancelled" && b.status !== "no_show";
         if (!active) continue;
         activeCount += 1;
+        if (b.service_id === "holter_12") holterCount += 1;
         const paid = Number(b.paid_amount || 0);
         if (b.payment_status === "cash") totalCash += paid;
         else if (b.payment_status === "card") totalCard += paid;
         else totalUnpaid += Number(b.price || 0);
-
-        const key = b.service_name || "Інше";
-        if (!svcMap[key]) svcMap[key] = { name: key, count: 0, paid: 0, unpaid: 0 };
-        svcMap[key].count += 1;
-        if (b.payment_status === "cash" || b.payment_status === "card") svcMap[key].paid += paid;
-        else svcMap[key].unpaid += Number(b.price || 0);
       }
 
       const skakunTotal = Number(data.skakun_total || 0);
       const gross = totalCash + totalCard;
-      const net = gross - skakunTotal;
 
-      // Аркуш 1: Усі записи за обраний період
+      const summaryList = [
+        { label: "Усього активних візитів", amount: activeCount, isCount: true, note: `Усього рядків: ${rows.length}` },
+        { label: "Готівка", amount: totalCash },
+        { label: "Карта / термінал", amount: totalCard },
+        { label: "РАЗОМ ОПЛАЧЕНО", amount: gross, note: totalUnpaid ? `Не закрито: ${totalUnpaid} грн` : "Усі записи закриті" },
+      ];
+      if (holterCount > 0 || skakunTotal > 0) {
+        summaryList.push({ label: "Розшифровка Холтерів (Скакун О. З.)", amount: skakunTotal, note: `Холтерів: ${holterCount}` });
+      }
+
       const shBookings = buildBookingsSheet(
-        `Записи`,
-        `ЕХО ПУЛЬС — ЗВІТ (${periodTitle.toUpperCase()})`,
+        "Журнал пацієнтів",
+        `ЕХО ПУЛЬС — ЖУРНАЛ ПАЦІЄНТІВ (${periodTitle.toUpperCase()})`,
         sub,
         rows,
-        [
-          { label: "Готівка", amount: totalCash },
-          { label: "Карта / термінал", amount: totalCard },
-          { label: "РАЗОМ ОПЛАЧЕНО", amount: gross, note: totalUnpaid ? `Не закрито: ${totalUnpaid} грн` : "Усі записи закриті" },
-          { label: "Розшифровка Холтерів (Скакун О. З.)", amount: skakunTotal },
-          { label: "ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ", amount: net, net: true },
-        ]
+        summaryList
       );
 
-      // Аркуш 2: Зведення та послуги
-      const b2 = X.makeBanner(`ЕХО ПУЛЬС — ПІДСУМОК (${periodTitle.toUpperCase()})`, sub, 4);
-      const sh2Rows = [
-        ...b2.rows,
-        { h: 28, cells: ["Показник", "Сума / К-сть", "Деталі", ""].map((v) => ({ v, s: S.HEADER })) },
-        { h: 23, cells: [{ v: "Активних візитів", s: S.TEXT }, { v: activeCount, s: S.INT }, { v: `Усього рядків у реєстрі: ${rows.length}`, s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 23, cells: [{ v: "Готівка", s: S.TEXT_Z }, { v: totalCash, s: S.MONEY_Z }, { v: "Оплата готівкою", s: S.TEXT_Z }, { v: "", s: S.TEXT_Z }] },
-        { h: 23, cells: [{ v: "Карта / термінал", s: S.TEXT }, { v: totalCard, s: S.MONEY }, { v: "Безготівкова оплата", s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 25, cells: [{ v: "РАЗОМ КАСА (ОПЛАЧЕНО)", s: S.TOTAL_LBL }, { v: gross, s: S.TOTAL_MONEY }, { v: totalUnpaid ? `Очікується (не закрито): ${totalUnpaid} грн` : "Боргів немає", s: S.TOTAL_LBL }, { v: "", s: S.TOTAL_LBL }] },
-        { h: 23, cells: [{ v: "Розшифровка Холтерів (Скакун О. З.)", s: S.TEXT }, { v: skakunTotal, s: S.MONEY_DANGER }, { v: "Нарахування за період", s: S.TEXT }, { v: "", s: S.TEXT }] },
-        { h: 26, cells: [{ v: "ЧИСТИЙ ЗАЛИШОК КАБІНЕТУ", s: S.NET_LBL }, { v: net, s: S.NET_MONEY }, { v: "Каса мінус Холтери Скакуна", s: S.NET_LBL }, { v: "", s: S.NET_LBL }] },
-        { h: 12, cells: [] },
-      ];
-      const sh2Merges = [...b2.merges, "C4:D4", "C5:D5", "C6:D6", "C7:D7", "C8:D8", "C9:D9", "C10:D10"];
-      const svcHdrRow = sh2Rows.length + 1;
-      sh2Rows.push({ h: 24, cells: [{ v: "ПО ПОСЛУГАХ ЗА ПЕРІОД", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }, { v: "", s: S.SECTION }] });
-      sh2Merges.push(`A${svcHdrRow}:D${svcHdrRow}`);
-      sh2Rows.push({ h: 28, cells: ["Послуга", "Кількість", "Оплачено", "Не закрито"].map((v) => ({ v, s: S.HEADER })) });
-      const svcList = Object.values(svcMap).sort((a, b) => b.paid - a.paid || b.count - a.count);
-      svcList.forEach((sv, idx) => {
-        const z = idx % 2 === 1;
-        sh2Rows.push({
-          h: calcExcelRowHeight([sv.name], [44], 23),
+      X.downloadXlsx(`ehopuls-patsiyenty-${fileTag}.xlsx`, [shBookings]);
+      toast(`Журнал пацієнтів (${periodTitle}) завантажено!`);
+    } catch (ex) {
+      toast("Помилка експорту: " + ex.message);
+    }
+  }
+
+  async function exportPatientsYearMonthlyCsv(explicitYear) {
+    const year = String(explicitYear || state.date.slice(0, 4)).slice(0, 4);
+    try {
+      const data = await api(`/api/admin/export-year?year=${encodeURIComponent(year)}`);
+      const X = window.EhoXlsx;
+      const S = X.S;
+      const rows = data.bookings || [];
+      const sub = `Медичний кабінет «ЕХО ПУЛЬС» · Рік: ${year} · Сформовано: ${new Date().toLocaleString("uk-UA")}`;
+
+      const h1 = ["Місяць", "Активних візитів", "Із сайту", "По телефону", "Холтерів", "Скасовано / Не прийшли"];
+      const b1 = X.makeBanner(`ЕХО ПУЛЬС — СТАТИСТИКА ПАЦІЄНТІВ ЗА ${year} РІК (ПОМІСЯЧНО)`, sub, h1.length);
+      const r1 = [...b1.rows, { h: 28, cells: h1.map((h) => ({ v: h, s: S.HEADER })) }];
+
+      let yAct = 0, yWeb = 0, yPh = 0, yHlt = 0, yCanc = 0;
+      for (let m = 1; m <= 12; m++) {
+        const pref = `${year}-${String(m).padStart(2, "0")}`;
+        const mAll = rows.filter((r) => String(r.visit_date || "").startsWith(pref));
+        const mAct = mAll.filter((r) => r.status !== "cancelled" && r.status !== "no_show");
+        const mCanc = mAll.length - mAct.length;
+        const mWeb = mAct.filter((r) => r.source !== "phone").length;
+        const mPh = mAct.filter((r) => r.source === "phone").length;
+        const mHlt = mAct.filter((r) => r.service_id === "holter_12").length;
+        yAct += mAct.length;
+        yWeb += mWeb;
+        yPh += mPh;
+        yHlt += mHlt;
+        yCanc += mCanc;
+        const z = m % 2 === 0;
+        r1.push({
+          h: 23,
           cells: [
-            { v: sv.name, s: z ? S.TEXT_Z : S.TEXT },
-            { v: sv.count, s: z ? S.INT_Z : S.INT },
-            { v: sv.paid, s: z ? S.MONEY_Z : S.MONEY },
-            { v: sv.unpaid, s: z ? S.MONEY_Z : S.MONEY },
+            { v: UA_MON_FULL[m - 1], s: z ? S.TEXT_Z : S.TEXT },
+            { v: mAct.length, s: z ? S.INT_Z : S.INT },
+            { v: mWeb, s: z ? S.INT_Z : S.INT },
+            { v: mPh, s: z ? S.INT_Z : S.INT },
+            { v: mHlt, s: z ? S.INT_Z : S.INT },
+            { v: mCanc, s: z ? S.INT_Z : S.INT },
           ],
         });
-      });
-      sh2Rows.push({
-        h: 25,
+      }
+      r1.push({
+        h: 26,
         cells: [
-          { v: "РАЗОМ", s: S.TOTAL_LBL },
-          { v: activeCount, s: S.TOTAL_INT },
-          { v: gross, s: S.TOTAL_MONEY },
-          { v: totalUnpaid, s: S.TOTAL_MONEY },
+          { v: `РАЗОМ ЗА ${year}`, s: S.TOTAL_LBL },
+          { v: yAct, s: S.TOTAL_INT },
+          { v: yWeb, s: S.TOTAL_INT },
+          { v: yPh, s: S.TOTAL_INT },
+          { v: yHlt, s: S.TOTAL_INT },
+          { v: yCanc, s: S.TOTAL_INT },
         ],
       });
 
-      X.downloadXlsx(`ehopuls-zvit-${fileTag}.xlsx`, [
-        shBookings,
-        { name: "Зведення та каса", cols: [44, 18, 24, 18], rows: sh2Rows, merges: sh2Merges, freezeRow: 4 },
+      const sh2 = buildBookingsSheet(
+        `Журнал (${year})`,
+        `ЕХО ПУЛЬС — ЖУРНАЛ ПАЦІЄНТІВ ЗА ${year} РІК`,
+        sub,
+        rows,
+        [{ label: `Усього активних візитів за ${year}`, amount: yAct, isCount: true, note: `Холтерів: ${yHlt}` }]
+      );
+
+      X.downloadXlsx(`ehopuls-patsiyenty-rik-${year}.xlsx`, [
+        { name: `Помісячно (${year})`, cols: [18, 18, 14, 15, 14, 24], rows: r1, merges: b1.merges, freezeRow: 4 },
+        sh2,
       ]);
-      toast(`Excel-звіт (${periodTitle}) завантажено!`);
+      toast(`Річний журнал пацієнтів за ${year} завантажено!`);
     } catch (ex) {
       toast("Помилка експорту: " + ex.message);
     }
@@ -2166,7 +2200,7 @@
     });
 
     document.getElementById("exportCsvBtn").addEventListener("click", exportMonthCsv);
-    document.getElementById("exportYearCsvBtn").addEventListener("click", exportClinicYearCsv);
+    document.getElementById("exportYearCsvBtn").addEventListener("click", () => exportPatientsYearMonthlyCsv(state.date.slice(0, 4)));
 
     document.getElementById("closeRescheduleBtn").addEventListener("click", closeRescheduleModal);
     document.getElementById("cancelRescheduleBtn").addEventListener("click", closeRescheduleModal);
@@ -2266,6 +2300,10 @@
       loadFinance();
     });
     document.getElementById("exportFinanceCsvBtn")?.addEventListener("click", exportFinanceCsv);
+    document.getElementById("exportFinanceYearBtn")?.addEventListener("click", () => {
+      const y = (state.finFrom || state.finAnchor || state.date).slice(0, 4);
+      exportClinicYearCsv(y);
+    });
 
     document.querySelectorAll(".js-hk-mode").forEach((btn) => {
       btn.addEventListener("click", () => {
