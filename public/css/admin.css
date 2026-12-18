@@ -1237,6 +1237,21 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   color: var(--pulse);
 }
 
+.cb-z-pre {
+  margin: 0;
+  padding: 12px 14px;
+  background: #FAF9F6;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  line-height: 1.38;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre;
+  color: var(--ink);
+}
+
 .toast {
   position: fixed;
   top: 74px;

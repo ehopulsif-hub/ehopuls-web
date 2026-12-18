@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261218a" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261218c" />
 </head>
 <body>
 
@@ -87,6 +87,7 @@
           <span class="cb-shift-sums tabular" id="cbShiftSums"></span>
           <button type="button" class="btn btn--primary btn--sm" id="cbOpenShiftBtn" style="display:none;">▶ Відкрити зміну</button>
           <button type="button" class="btn btn--danger btn--sm" id="cbCloseShiftBtn" style="display:none;">■ Закрити зміну (Z-звіт)</button>
+          <button type="button" class="btn btn--outline btn--sm" id="cbLastZReportBtn" style="display:none;" title="Переглянути або роздрукувати Z-звіт за обрану дату">📄 Z-звіт</button>
           <button type="button" class="btn btn--outline btn--sm" id="cbRefreshShiftBtn" title="Оновити статус каси Checkbox">↻</button>
         </div>
       </section>
@@ -832,9 +833,31 @@
     </div>
   </div>
 
+  <!-- ─── Modal: Checkbox Z-Report View & Print ─── -->
+  <div class="modal-backdrop" id="checkboxZReportModal">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-head">
+        <h2 id="cbZTitle">📄 Z-звіт зміни</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeCbZBtn">✕</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <input type="date" id="cbZDate" class="input tabular" style="width:auto;padding:7px 11px;" />
+        <button type="button" class="btn btn--primary btn--sm" id="cbZLoadDateBtn">Показати</button>
+        <button type="button" class="btn btn--outline btn--sm" id="cbZTodayBtn">Сьогодні</button>
+        <select id="cbZShiftSelect" class="select select--compact" style="display:none;flex:1;min-width:160px;"></select>
+      </div>
+      <div id="cbZSummary" style="font-size:0.86rem;color:var(--ink-soft);line-height:1.5;margin-bottom:12px;"></div>
+      <pre id="cbZText" class="cb-z-pre"></pre>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+        <button type="button" class="btn btn--outline" id="closeCbZFooterBtn">Закрити</button>
+        <button type="button" class="btn btn--primary" id="cbZPrintBtn">🖨️ Друкувати Z-звіт</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261218a"></script>
-  <script src="/static/js/admin.js?v=20261218a"></script>
+  <script src="/static/js/xlsx-export.js?v=20261218c"></script>
+  <script src="/static/js/admin.js?v=20261218c"></script>
 </body>
 </html>

@@ -2015,19 +2015,128 @@ async function handleWebRequest(req) {
         return json({ ok: true, shift: { id: shift.id, serial: shift.serial, status: shift.status } });
       }
 
+      const formatZReportObj = async (cfg, token, zr, isTest) => {
+        if (!zr || !zr.id) return null;
+        let text = "";
+        try {
+          text = await checkboxFetch(`/reports/${encodeURIComponent(zr.id)}/text`, {
+            licenseKey: cfg.license_key,
+            token,
+            rawText: true,
+          });
+        } catch {}
+        const pays = Array.isArray(zr.payments) ? zr.payments : [];
+        let cashSales = 0, cardSales = 0, cashRet = 0, cardRet = 0;
+        for (const p of pays) {
+          const isCard = String(p.type || "").toUpperCase() === "CASHLESS";
+          const s = Math.round(Number(p.sell_sum || 0) / 100);
+          const r = Math.round(Number(p.return_sum || 0) / 100);
+          if (isCard) { cardSales += s; cardRet += r; }
+          else { cashSales += s; cashRet += r; }
+        }
+        return {
+          id: zr.id,
+          serial: zr.serial || 0,
+          fiscal_code: zr.fiscal_code || "",
+          sell_count: Number(zr.sell_receipts_count || 0),
+          return_count: Number(zr.return_receipts_count || 0),
+          cash_sales: cashSales,
+          card_sales: cardSales,
+          cash_returns: cashRet,
+          card_returns: cardRet,
+          is_test: Boolean(isTest),
+          created_at: zr.created_at || "",
+          text,
+        };
+      };
+
       if (method === "POST" && path === "/api/admin/checkbox/shift/close") {
         const cfg = await getCheckboxConfig();
         if (!cfg.configured) return json({ error: "Checkbox ПРРО не налаштовано" }, 400);
         const token = await checkboxSignIn(cfg);
-        const cur = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
+        const [cur, reg] = await Promise.all([
+          checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token }),
+          checkboxFetch("/cash-registers/info", { licenseKey: cfg.license_key, token }),
+        ]);
         if (!cur || cur.status === "CLOSED") return json({ ok: true, already_closed: true });
+        const shiftId = cur.id;
         await checkboxFetch("/shifts/close", { method: "POST", body: {}, licenseKey: cfg.license_key, token });
         for (let i = 0; i < 16; i++) {
           await sleepMs(600);
-          const check = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
-          if (!check || check.status === "CLOSED") return json({ ok: true, closed: true });
+          const check = await checkboxFetch(`/shifts/${encodeURIComponent(shiftId)}`, { licenseKey: cfg.license_key, token });
+          if (check && check.status === "CLOSED") {
+            const zReport = await formatZReportObj(cfg, token, check.z_report, reg?.is_test);
+            return json({ ok: true, closed: true, z_report: zReport });
+          }
         }
         return json({ ok: true, closing: true });
+      }
+
+      const isoToKyivDate = (iso) => {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Europe/Kyiv",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).formatToParts(d);
+        const map = {};
+        for (const p of parts) map[p.type] = p.value;
+        return `${map.year}-${map.month}-${map.day}`;
+      };
+
+      if (method === "GET" && (path === "/api/admin/checkbox/zreport" || path === "/api/admin/checkbox/zreport/latest")) {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.configured) return json({ error: "Checkbox ПРРО не налаштовано" }, 400);
+        const targetDate = String(url.searchParams.get("date") || "").slice(0, 10);
+        const hasDate = /^\d{4}-\d{2}-\d{2}$/.test(targetDate);
+        const token = await checkboxSignIn(cfg);
+        const reg = await checkboxFetch("/cash-registers/info", { licenseKey: cfg.license_key, token });
+
+        if (!hasDate) {
+          const shiftsRes = await checkboxFetch("/shifts?limit=10&desc=true&statuses=CLOSED", { licenseKey: cfg.license_key, token });
+          const list = (shiftsRes && Array.isArray(shiftsRes.results)) ? shiftsRes.results : [];
+          const closedShift = list.find((s) => s.z_report && s.z_report.id);
+          if (!closedShift) return json({ ok: true, date: uaNowParts().dateStr, z_report: null, z_reports: [] });
+          const zReport = await formatZReportObj(cfg, token, closedShift.z_report, reg?.is_test);
+          const zDate = isoToKyivDate(closedShift.closed_at || closedShift.z_report.created_at || closedShift.opened_at);
+          if (zReport) zReport.date = zDate;
+          return json({ ok: true, date: zDate, z_report: zReport, z_reports: zReport ? [zReport] : [] });
+        }
+
+        const matchedShifts = [];
+        for (let page = 0; page < 6; page++) {
+          const off = page * 100;
+          const shiftsRes = await checkboxFetch(`/shifts?limit=100&offset=${off}&desc=true&statuses=CLOSED`, {
+            licenseKey: cfg.license_key,
+            token,
+          });
+          const list = (shiftsRes && Array.isArray(shiftsRes.results)) ? shiftsRes.results : [];
+          if (!list.length) break;
+          for (const s of list) {
+            if (!s.z_report || !s.z_report.id) continue;
+            const cDate = isoToKyivDate(s.closed_at || s.z_report.created_at);
+            const oDate = isoToKyivDate(s.opened_at);
+            if (cDate === targetDate || oDate === targetDate) {
+              matchedShifts.push({ shift: s, date: cDate || oDate });
+            }
+          }
+          const lastShift = list[list.length - 1];
+          const oldestDate = isoToKyivDate(lastShift.opened_at || lastShift.closed_at);
+          if (list.length < 100 || (oldestDate && oldestDate < targetDate)) break;
+        }
+
+        const zReports = [];
+        for (const item of matchedShifts.slice(0, 10)) {
+          const zr = await formatZReportObj(cfg, token, item.shift.z_report, reg?.is_test);
+          if (zr) {
+            zr.date = item.date;
+            zReports.push(zr);
+          }
+        }
+        return json({ ok: true, date: targetDate, z_report: zReports[0] || null, z_reports: zReports });
       }
 
       if (method === "POST" && path === "/api/admin/checkbox/receipt") {

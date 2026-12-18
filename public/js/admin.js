@@ -32,6 +32,8 @@
     cbPayTarget: null,
     cbPayType: "",
     cbDoneReceipt: null,
+    cbLastZReport: null,
+    cbZReportsList: [],
   };
 
   function isHolterBooking(b) {
@@ -145,6 +147,7 @@
       const sums = document.getElementById("cbShiftSums");
       const openBtn = document.getElementById("cbOpenShiftBtn");
       const closeBtn = document.getElementById("cbCloseShiftBtn");
+      const zBtn = document.getElementById("cbLastZReportBtn");
 
       bar.classList.toggle("is-test", Boolean(st.is_test));
       bar.classList.toggle("is-open", Boolean(st.shift && st.shift.status === "OPENED"));
@@ -156,13 +159,16 @@
         sums.textContent = "";
         openBtn.style.display = "none";
         closeBtn.style.display = "none";
+        if (zBtn) zBtn.style.display = "none";
         return;
       }
+
+      if (zBtn) zBtn.style.display = "inline-flex";
 
       pill.className = `cb-mode-pill ${st.is_test ? "is-test" : "is-live"}`;
       pill.textContent = st.is_test
         ? `🟡 ТЕСТОВА КАСА (${st.fiscal_number || "TEST"})`
-        : `🟢 БОЙОВА КАСА (ФН ${st.fiscal_number || ""})`;
+        : `🟢 КАСА ПРРО (ФН ${st.fiscal_number || ""})`;
 
       if (st.shift && st.shift.status === "OPENED") {
         txt.textContent = `Зміна №${st.shift.serial || ""} відкрита · ${st.cashier_name || "Касир"}`;
@@ -209,7 +215,7 @@
       banner.className = `cb-pay-banner ${isTest ? "is-test" : "is-live"}`;
       banner.textContent = isTest
         ? "🟡 ТЕСТОВИЙ РЕЖИМ — тестовий чек (у реальну податкову ДПС не передається)"
-        : "🟢 БОЙОВИЙ РЕЖИМ — фіскальний чек буде зареєстровано в ДПС через Checkbox";
+        : "🟢 Каса ПРРО — фіскальний чек буде офіційно зареєстровано в ДПС";
     }
     document.getElementById("cbPayPatient").textContent = `${bk.patient_name} · ${bk.visit_date} о ${bk.visit_time}`;
     const lines = buildReceiptPreviewLines(bk);
@@ -249,6 +255,96 @@
   function closeCheckboxDoneModal() {
     document.getElementById("checkboxDoneModal").classList.remove("is-open");
     state.cbDoneReceipt = null;
+  }
+
+  function renderSelectedZReport(zr, dateLabel) {
+    state.cbLastZReport = zr || null;
+    const titleEl = document.getElementById("cbZTitle");
+    const sumEl = document.getElementById("cbZSummary");
+    const txtEl = document.getElementById("cbZText");
+    const prBtn = document.getElementById("cbZPrintBtn");
+
+    if (!zr) {
+      titleEl.textContent = `📄 Z-звіт за ${dateLabel || ""}`;
+      sumEl.innerHTML = `<span style="color:var(--ink-muted);">За <strong>${esc(dateLabel || "обрану дату")}</strong> закритих змін (Z-звітів) не знайдено. Оберіть іншу дату вище.</span>`;
+      txtEl.textContent = "";
+      txtEl.style.display = "none";
+      if (prBtn) prBtn.disabled = true;
+      return;
+    }
+
+    titleEl.textContent = zr.is_test
+      ? `📄 Тестовий Z-звіт №${zr.serial || ""}`
+      : `📄 Z-звіт №${zr.serial || ""}`;
+    const netCash = Math.max(0, (zr.cash_sales || 0) - (zr.cash_returns || 0));
+    const netCard = Math.max(0, (zr.card_sales || 0) - (zr.card_returns || 0));
+    sumEl.innerHTML =
+      `Дата: <strong class="tabular">${esc(zr.date || dateLabel || "")}</strong> · ` +
+      `Фіскальний код: <strong class="tabular">${esc(zr.fiscal_code || "—")}</strong> · ` +
+      `Чеків: <strong>${zr.sell_count || 0}</strong>${zr.return_count ? ` · Повернень: <strong>${zr.return_count}</strong>` : ""}<br>` +
+      `💵 Готівка: <strong class="tabular">${fmtMoney(netCash)}</strong> · 💳 Карта: <strong class="tabular">${fmtMoney(netCard)}</strong> · ` +
+      `Разом: <strong class="tabular">${fmtMoney(netCash + netCard)}</strong>`;
+    txtEl.textContent = zr.text || "Текст Z-звіту недоступний";
+    txtEl.style.display = "block";
+    if (prBtn) prBtn.disabled = !zr.text;
+  }
+
+  function openZReportModal(zr, list = null, dateStr = "") {
+    const items = Array.isArray(list) ? list : (zr ? [zr] : []);
+    state.cbZReportsList = items;
+    const targetDate = dateStr || zr?.date || state.date || todayIsoLocal();
+    const dateInp = document.getElementById("cbZDate");
+    if (dateInp) dateInp.value = targetDate;
+
+    const sel = document.getElementById("cbZShiftSelect");
+    if (sel) {
+      if (items.length > 1) {
+        sel.style.display = "block";
+        sel.innerHTML = items
+          .map((item, idx) => `<option value="${idx}">Z-звіт №${item.serial || idx + 1} (${item.fiscal_code || ""})</option>`)
+          .join("");
+      } else {
+        sel.style.display = "none";
+        sel.innerHTML = "";
+      }
+    }
+    renderSelectedZReport(items[0] || zr || null, targetDate);
+    document.getElementById("checkboxZReportModal").classList.add("is-open");
+  }
+
+  async function loadZReportForDate(dateIso) {
+    const d = dateIso || document.getElementById("cbZDate")?.value || todayIsoLocal();
+    const sumEl = document.getElementById("cbZSummary");
+    const txtEl = document.getElementById("cbZText");
+    const prBtn = document.getElementById("cbZPrintBtn");
+    if (sumEl) sumEl.textContent = `Шукаємо Z-звіт за ${d}…`;
+    if (txtEl) txtEl.style.display = "none";
+    if (prBtn) prBtn.disabled = true;
+    try {
+      const res = await api(`/api/admin/checkbox/zreport?date=${encodeURIComponent(d)}`);
+      openZReportModal(res.z_report, res.z_reports || [], res.date || d);
+    } catch (ex) {
+      if (sumEl) sumEl.textContent = "Помилка завантаження Z-звіту: " + ex.message;
+    }
+  }
+
+  function closeZReportModal() {
+    document.getElementById("checkboxZReportModal").classList.remove("is-open");
+  }
+
+  function printZReportText(zr) {
+    if (!zr || !zr.text) return;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Z-звіт №${zr.serial || ""}</title>` +
+      `<style>body{margin:8px;font-family:monospace;font-size:12px;white-space:pre;}@media print{body{margin:0;}}</style>` +
+      `</head><body>${esc(zr.text)}</body></html>`;
+    const win = window.open("", "_blank", "width=380,height=640");
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { try { win.print(); } catch {} }, 350);
+    }
   }
 
   async function printCheckboxReceipt(receiptId) {
@@ -3215,7 +3311,7 @@
         const st = await api("/api/admin/checkbox/status");
         if (!st.configured) return toast("Спочатку введіть Ключ ліцензії та PIN-код і натисніть «Зберегти налаштування»");
         if (!st.connected) return toast("Помилка підключення: " + (st.error || "перевірте ключ і PIN"));
-        toast(`Підключено! ${st.is_test ? "ТЕСТОВА" : "БОЙОВА"} каса ${st.fiscal_number || ""} · ${st.cashier_name || ""}`);
+        toast(`Підключено! ${st.is_test ? "Тестова каса" : "Каса ПРРО"} ${st.fiscal_number || ""} · ${st.cashier_name || ""}`);
         loadCheckboxStatus();
       } catch (ex) {
         toast("Помилка: " + ex.message);
@@ -3244,15 +3340,61 @@
       try {
         btn.disabled = true;
         btn.textContent = "Закриваємо…";
-        await api("/api/admin/checkbox/shift/close", { method: "POST" });
+        const res = await api("/api/admin/checkbox/shift/close", { method: "POST" });
         toast("Зміну закрито, Z-звіт сформовано!");
         await loadCheckboxStatus();
+        if (res.z_report) openZReportModal(res.z_report);
       } catch (ex) {
         toast("Помилка закриття зміни: " + ex.message);
       } finally {
         btn.disabled = false;
         btn.textContent = "■ Закрити зміну (Z-звіт)";
       }
+    });
+
+    document.getElementById("cbLastZReportBtn")?.addEventListener("click", async () => {
+      document.getElementById("checkboxZReportModal").classList.add("is-open");
+      const targetDate = state.date || todayIsoLocal();
+      const dateInp = document.getElementById("cbZDate");
+      if (dateInp) dateInp.value = targetDate;
+      try {
+        const res = await api(`/api/admin/checkbox/zreport?date=${encodeURIComponent(targetDate)}`);
+        if (res.z_report) {
+          openZReportModal(res.z_report, res.z_reports || [], res.date || targetDate);
+        } else {
+          const latest = await api("/api/admin/checkbox/zreport/latest");
+          openZReportModal(latest.z_report, latest.z_reports || [], latest.date || targetDate);
+        }
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+
+    document.getElementById("cbZLoadDateBtn")?.addEventListener("click", () => {
+      loadZReportForDate(document.getElementById("cbZDate")?.value);
+    });
+    document.getElementById("cbZDate")?.addEventListener("change", (e) => {
+      if (e.target.value) loadZReportForDate(e.target.value);
+    });
+    document.getElementById("cbZTodayBtn")?.addEventListener("click", () => {
+      const td = todayIsoLocal();
+      const inp = document.getElementById("cbZDate");
+      if (inp) inp.value = td;
+      loadZReportForDate(td);
+    });
+    document.getElementById("cbZShiftSelect")?.addEventListener("change", (e) => {
+      const idx = Number(e.target.value || 0);
+      const item = state.cbZReportsList[idx];
+      if (item) renderSelectedZReport(item, document.getElementById("cbZDate")?.value || item.date);
+    });
+
+    document.getElementById("closeCbZBtn")?.addEventListener("click", closeZReportModal);
+    document.getElementById("closeCbZFooterBtn")?.addEventListener("click", closeZReportModal);
+    document.getElementById("checkboxZReportModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "checkboxZReportModal") closeZReportModal();
+    });
+    document.getElementById("cbZPrintBtn")?.addEventListener("click", () => {
+      if (state.cbLastZReport) printZReportText(state.cbLastZReport);
     });
 
     document.getElementById("closeCbPayBtn")?.addEventListener("click", closeCheckboxPayModal);
