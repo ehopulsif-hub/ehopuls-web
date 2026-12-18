@@ -429,6 +429,149 @@ async function getHolterStore() {
   }
 }
 
+// ─── CHECKBOX ПРРО (API v1) ───
+const CHECKBOX_API = "https://api.checkbox.ua/api/v1";
+
+async function getCheckboxConfig() {
+  const [enRaw, keyDb, pinDb] = await Promise.all([
+    getSetting("checkbox_enabled", ""),
+    getSetting("checkbox_license_key", ""),
+    getSetting("checkbox_cashier_pin", ""),
+  ]);
+  const license_key = (keyDb || process.env.CHECKBOX_LICENSE_KEY || "").trim();
+  const cashier_pin = (pinDb || process.env.CHECKBOX_CASHIER_PIN || "").trim();
+  const configured = Boolean(license_key && cashier_pin);
+  const enabled = enRaw === "" ? configured : enRaw === "1";
+  return { enabled, configured, license_key, cashier_pin };
+}
+
+function maskSecret(s) {
+  const str = String(s || "").trim();
+  if (!str) return "";
+  if (str.length <= 8) return "••••";
+  return `${str.slice(0, 6)}…${str.slice(-4)}`;
+}
+
+async function getCheckboxReceiptsMap() {
+  try {
+    const raw = await getSetting("checkbox_receipts_json", "{}");
+    const parsed = JSON.parse(raw || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveCheckboxReceiptsMap(map) {
+  await setSetting("checkbox_receipts_json", JSON.stringify(map || {}));
+}
+
+function attachReceipts(rows, receiptsMap) {
+  const map = receiptsMap || {};
+  return (rows || []).map((r) => ({ ...r, receipt: map[String(r.id)] || null }));
+}
+
+async function checkboxFetch(endpoint, { method = "GET", body = null, licenseKey = "", token = "", rawText = false, timeoutMs = 15000 } = {}) {
+  const headers = {
+    Accept: rawText ? "text/html" : "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": "EhoPulsClinic/1.0 (https://ehopuls.if.ua)",
+    "X-Client-Name": "EhoPulsClinic",
+    "X-Client-Version": "1.0.0",
+  };
+  if (licenseKey) headers["X-License-Key"] = licenseKey;
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${CHECKBOX_API}${endpoint}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    if (rawText) {
+      if (!res.ok) throw new Error(`Checkbox HTML error (${res.status})`);
+      return text;
+    }
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const msg =
+        (data && typeof data === "object" && (data.message || data.detail || (Array.isArray(data.detail) ? data.detail[0]?.msg : ""))) ||
+        (typeof data === "string" && data.slice(0, 180)) ||
+        `Checkbox HTTP ${res.status}`;
+      throw new Error(String(msg));
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkboxSignIn(cfg) {
+  const res = await checkboxFetch("/cashier/signinPinCode", {
+    method: "POST",
+    body: { pin_code: cfg.cashier_pin },
+    licenseKey: cfg.license_key,
+  });
+  if (!res || !res.access_token) throw new Error("Не вдалося авторизувати касира в Checkbox");
+  return res.access_token;
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function checkboxEnsureShiftOpen(cfg, token) {
+  let cur = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
+  if (cur && cur.status === "OPENED") return cur;
+  if (!cur || cur.status === "CLOSED") {
+    await checkboxFetch("/shifts", { method: "POST", body: {}, licenseKey: cfg.license_key, token });
+  }
+  for (let i = 0; i < 16; i++) {
+    await sleepMs(600);
+    cur = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
+    if (cur && cur.status === "OPENED") return cur;
+  }
+  throw new Error("Касова зміна Checkbox ще відкривається — спробуйте ще раз через 2 секунди");
+}
+
+function buildCheckboxGoodsForBooking(bk, catalog) {
+  const totalUah = Math.max(0, Math.round(Number(bk.price || 0)));
+  const svcs = (catalog && catalog.services) || [];
+  const parts = String(bk.service_name || "").split(" + ").map((x) => x.trim()).filter(Boolean);
+  const matched = [];
+  let sumMatched = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const pName = parts[i];
+    const found =
+      svcs.find((s) => s.name === pName) ||
+      (i === 0 ? svcs.find((s) => s.id === bk.service_id) : null);
+    if (found && Number(found.price) > 0) {
+      const pr = Math.round(Number(found.price));
+      matched.push({ code: found.id, name: found.name, price_uah: pr });
+      sumMatched += pr;
+    }
+  }
+  if (matched.length > 0 && sumMatched === totalUah) {
+    return matched.map((m) => ({
+      good: { code: m.code, name: m.name, price: m.price_uah * 100 },
+      quantity: 1000,
+    }));
+  }
+  return [
+    {
+      good: {
+        code: String(bk.service_id || "med_service"),
+        name: String(bk.service_name || "Медична послуга"),
+        price: totalUah * 100,
+      },
+      quantity: 1000,
+    },
+  ];
+}
+
 function addMinutes(hhmm, mins) {
   const [h, m] = hhmm.split(":").map(Number);
   const tot = h * 60 + m + mins;
@@ -1236,7 +1379,7 @@ async function handleWebRequest(req) {
         const calFetchEnd = range === "year" ? yearEnd : range === "month" ? monthEnd : range === "week" ? weekEnd : end14Str;
         const blocksFetchStart = calFetchStart < todayStr ? calFetchStart : todayStr;
 
-        const [rawBookings, callbacks, allBlocks, dayRows, monthRows, calBookings, sc, holterStore, dobMap, unpaidPastCand, allHolterCand] = await Promise.all([
+        const [rawBookings, callbacks, allBlocks, dayRows, monthRows, calBookings, sc, holterStore, dobMap, unpaidPastCand, allHolterCand, receiptsMap, cbCfg] = await Promise.all([
           sb(bookingsQuery),
           sb("callbacks?order=id.desc&limit=50"),
           sb(`blocked_slots?block_date=gte.${encodeURIComponent(blocksFetchStart)}&order=block_date.asc,block_time.asc`),
@@ -1248,6 +1391,8 @@ async function handleWebRequest(req) {
           getDobMap(),
           sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&payment_status=eq.unpaid&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
           sb(`bookings?visit_date=lte.${encodeURIComponent(todayStr)}&or=(service_id.eq.holter_12,service_name.ilike.*Холтер*)&status=not.in.(cancelled,no_show)&select=id,visit_date,visit_time`),
+          getCheckboxReceiptsMap(),
+          getCheckboxConfig(),
         ]);
         const blocks = allBlocks.filter((b) => b.block_date >= todayStr);
         const bookings = range === "unpaid"
@@ -1467,7 +1612,7 @@ async function handleWebRequest(req) {
           selected_date: selectedDate,
           today_str: todayStr,
           range,
-          bookings: attachDob(bookings, dobMap),
+          bookings: attachReceipts(attachDob(bookings, dobMap), receiptsMap),
           callbacks,
           blocks,
           day_slots: daySlotsMap,
@@ -1482,6 +1627,7 @@ async function handleWebRequest(req) {
           new_callbacks_count: callbacks.filter((c) => c.status === "new").length,
           unpaid_all_count: unpaidPastRows.length,
           holter_missing_fee_count: holterMissingFeeCount,
+          checkbox_enabled: Boolean(cbCfg.enabled && cbCfg.configured),
         });
       }
 
@@ -1630,22 +1776,27 @@ async function handleWebRequest(req) {
       }
 
       if (method === "GET" && path === "/api/admin/settings") {
-        const [sc, botPrefs] = await Promise.all([getScheduleConfig(), getBotPrefs()]);
+        const [sc, botPrefs, cbCfg] = await Promise.all([getScheduleConfig(), getBotPrefs(), getCheckboxConfig()]);
         return json({
           telegram_enabled: (await getSetting("telegram_enabled", process.env.TELEGRAM_BOT_TOKEN ? "1" : "0")) === "1",
           telegram_bot_token: await getSetting("telegram_bot_token", ""),
           telegram_chat_id: await getSetting("telegram_chat_id", process.env.TELEGRAM_CHAT_ID || ""),
           bot_prefs: botPrefs,
+          checkbox_enabled: cbCfg.enabled,
+          checkbox_configured: cbCfg.configured,
+          checkbox_license_masked: maskSecret(cbCfg.license_key),
+          checkbox_has_pin: Boolean(cbCfg.cashier_pin),
           ...sc,
         });
       }
 
       if (method === "POST" && path === "/api/admin/settings") {
         const body = await req.json();
-        const [curTgEnabled, curChatId, curBotPrefs] = await Promise.all([
+        const [curTgEnabled, curChatId, curBotPrefs, curCbCfg] = await Promise.all([
           getSetting("telegram_enabled", process.env.TELEGRAM_BOT_TOKEN ? "1" : "0"),
           getSetting("telegram_chat_id", process.env.TELEGRAM_CHAT_ID || ""),
           getBotPrefs(),
+          getCheckboxConfig(),
         ]);
 
         const nextBotPrefs = body.bot_prefs ? normalizeBotPrefs({ ...curBotPrefs, ...body.bot_prefs }) : curBotPrefs;
@@ -1655,10 +1806,15 @@ async function handleWebRequest(req) {
           Boolean(body.telegram_bot_token && String(body.telegram_bot_token).trim()) ||
           ("telegram_chat_id" in body && String(body.telegram_chat_id).trim() !== curChatId);
 
-        if (botChanged) {
+        const cbChanged =
+          ("checkbox_enabled" in body && Boolean(body.checkbox_enabled) !== curCbCfg.enabled) ||
+          Boolean(body.checkbox_license_key && String(body.checkbox_license_key).trim()) ||
+          Boolean(body.checkbox_cashier_pin && String(body.checkbox_cashier_pin).trim());
+
+        if (botChanged || cbChanged) {
           const pwOk = await verifyAdminPassword(body.confirm_password || "");
           if (!pwOk) {
-            return json({ error: "Для зміни налаштувань Telegram-бота введіть правильний поточний пароль адмінки." }, 403);
+            return json({ error: "Для зміни налаштувань Telegram-бота або Checkbox ПРРО введіть правильний поточний пароль адмінки." }, 403);
           }
         }
 
@@ -1666,6 +1822,13 @@ async function handleWebRequest(req) {
         if ("telegram_bot_token" in body && body.telegram_bot_token) await setSetting("telegram_bot_token", String(body.telegram_bot_token).trim());
         if ("telegram_chat_id" in body) await setSetting("telegram_chat_id", String(body.telegram_chat_id).trim());
         if (body.bot_prefs) await setSetting("bot_prefs_json", JSON.stringify(nextBotPrefs));
+        if ("checkbox_enabled" in body) await setSetting("checkbox_enabled", body.checkbox_enabled ? "1" : "0");
+        if ("checkbox_license_key" in body && String(body.checkbox_license_key).trim()) {
+          await setSetting("checkbox_license_key", String(body.checkbox_license_key).trim());
+        }
+        if ("checkbox_cashier_pin" in body && String(body.checkbox_cashier_pin).trim()) {
+          await setSetting("checkbox_cashier_pin", String(body.checkbox_cashier_pin).trim());
+        }
         if ("weekday_start" in body) await setSetting("weekday_start", String(body.weekday_start).trim());
         if ("weekday_end" in body) await setSetting("weekday_end", String(body.weekday_end).trim());
         if ("saturday_open" in body) await setSetting("saturday_open", body.saturday_open ? "1" : "0");
@@ -1801,6 +1964,262 @@ async function handleWebRequest(req) {
           String(body.telegram_chat_id || "").trim() || undefined
         );
         return json({ ok: true });
+      }
+
+      // ─── CHECKBOX ПРРО ENDPOINTS ───
+      if (method === "GET" && path === "/api/admin/checkbox/status") {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.enabled || !cfg.configured) {
+          return json({ enabled: cfg.enabled, configured: cfg.configured, connected: false });
+        }
+        try {
+          const token = await checkboxSignIn(cfg);
+          const [me, reg, shift] = await Promise.all([
+            checkboxFetch("/cashier/me", { licenseKey: cfg.license_key, token }),
+            checkboxFetch("/cash-registers/info", { licenseKey: cfg.license_key, token }),
+            checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token }),
+          ]);
+          const bal = (shift && shift.balance) || {};
+          return json({
+            enabled: true,
+            configured: true,
+            connected: true,
+            is_test: Boolean(reg?.is_test || me?.is_test),
+            fiscal_number: reg?.fiscal_number || "",
+            register_number: reg?.number || 1,
+            cashier_name: me?.full_name || "Касир",
+            org_title: me?.organization?.title || "",
+            shift: shift && shift.status && shift.status !== "CLOSED"
+              ? {
+                  id: shift.id,
+                  serial: shift.serial,
+                  status: shift.status,
+                  opened_at: shift.opened_at || shift.created_at || "",
+                  cash_sales: Math.round(Number(bal.cash_sales || 0) / 100),
+                  card_sales: Math.round(Number(bal.card_sales || 0) / 100),
+                  cash_returns: Math.round(Number(bal.cash_returns || 0) / 100),
+                  card_returns: Math.round(Number(bal.card_returns || 0) / 100),
+                }
+              : null,
+          });
+        } catch (ex) {
+          return json({ enabled: true, configured: true, connected: false, error: ex.message });
+        }
+      }
+
+      if (method === "POST" && path === "/api/admin/checkbox/shift/open") {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.configured) return json({ error: "Checkbox ПРРО не налаштовано" }, 400);
+        const token = await checkboxSignIn(cfg);
+        const shift = await checkboxEnsureShiftOpen(cfg, token);
+        return json({ ok: true, shift: { id: shift.id, serial: shift.serial, status: shift.status } });
+      }
+
+      if (method === "POST" && path === "/api/admin/checkbox/shift/close") {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.configured) return json({ error: "Checkbox ПРРО не налаштовано" }, 400);
+        const token = await checkboxSignIn(cfg);
+        const cur = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
+        if (!cur || cur.status === "CLOSED") return json({ ok: true, already_closed: true });
+        await checkboxFetch("/shifts/close", { method: "POST", body: {}, licenseKey: cfg.license_key, token });
+        for (let i = 0; i < 16; i++) {
+          await sleepMs(600);
+          const check = await checkboxFetch("/cashier/shift", { licenseKey: cfg.license_key, token });
+          if (!check || check.status === "CLOSED") return json({ ok: true, closed: true });
+        }
+        return json({ ok: true, closing: true });
+      }
+
+      if (method === "POST" && path === "/api/admin/checkbox/receipt") {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.enabled || !cfg.configured) {
+          return json({ error: "Checkbox ПРРО вимкнено або не налаштовано" }, 400);
+        }
+        const body = await req.json();
+        const bookingId = String(body.booking_id || "").trim();
+        const payType = body.payment_status === "card" ? "card" : body.payment_status === "cash" ? "cash" : "";
+        if (!bookingId || !payType) return json({ error: "Вкажіть запис і спосіб оплати (готівка або картка)" }, 400);
+
+        const [existingArr, catalog, receiptsMap] = await Promise.all([
+          sb(`bookings?id=eq.${encodeURIComponent(bookingId)}`),
+          loadCatalog(),
+          getCheckboxReceiptsMap(),
+        ]);
+        const bk = existingArr?.[0];
+        if (!bk) return json({ error: "Запис не знайдено" }, 404);
+        const prevRec = receiptsMap[String(bk.id)];
+        if (prevRec && !prevRec.returned_receipt_id) {
+          return json({ error: `По цьому запису вже видано чек (${prevRec.fiscal_code || prevRec.receipt_id}). Спочатку натисніть «Сторно».` }, 409);
+        }
+
+        const totalUah = Math.max(0, Math.round(Number(bk.price || 0)));
+        if (totalUah <= 0) return json({ error: "Сума послуги має бути більшою за 0 ₴" }, 400);
+
+        const goods = buildCheckboxGoodsForBooking(bk, catalog);
+        const token = await checkboxSignIn(cfg);
+        const [reg] = await Promise.all([
+          checkboxFetch("/cash-registers/info", { licenseKey: cfg.license_key, token }),
+          checkboxEnsureShiftOpen(cfg, token),
+        ]);
+
+        const receiptId = crypto.randomUUID();
+        const sellBody = {
+          id: receiptId,
+          goods: goods.map((g) => ({ ...g, is_return: false })),
+          payments: [
+            {
+              type: payType === "card" ? "CASHLESS" : "CASH",
+              value: totalUah * 100,
+              label: payType === "card" ? "Картка" : "Готівка",
+            },
+          ],
+        };
+        await checkboxFetch("/receipts/sell", { method: "POST", body: sellBody, licenseKey: cfg.license_key, token });
+
+        let rInfo = null;
+        for (let i = 0; i < 16; i++) {
+          await sleepMs(500);
+          rInfo = await checkboxFetch(`/receipts/${encodeURIComponent(receiptId)}`, { licenseKey: cfg.license_key, token });
+          if (rInfo && (rInfo.status === "DONE" || rInfo.status === "ERROR")) break;
+        }
+        if (!rInfo || rInfo.status === "ERROR") {
+          throw new Error(rInfo?.error_message || "Помилка фіскалізації чека в Checkbox");
+        }
+
+        const recObj = {
+          receipt_id: receiptId,
+          fiscal_code: rInfo.fiscal_code || "",
+          serial: rInfo.serial || 0,
+          payment_status: payType,
+          amount: totalUah,
+          goods,
+          is_test: Boolean(reg?.is_test),
+          url: `https://check.checkbox.ua/${receiptId}`,
+          created_at: new Date().toISOString(),
+          returned_receipt_id: null,
+          returned_fiscal_code: null,
+          returned_at: null,
+        };
+        receiptsMap[String(bk.id)] = recObj;
+        await saveCheckboxReceiptsMap(receiptsMap);
+
+        const updated = await sb(`bookings?id=eq.${encodeURIComponent(bk.id)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ payment_status: payType, paid_amount: totalUah, status: "completed" }),
+        });
+        const saved = updated?.[0] || bk;
+
+        // Автозвіт «День повністю закрито», якщо всі минулі візити цього дня вже закриті
+        if (bk.payment_status === "unpaid") {
+          const { dateStr: todayKyiv, timeStr: nowKyiv } = uaNowParts();
+          const vDate = saved.visit_date;
+          if (vDate <= todayKyiv) {
+            const [dayActive, holterStore] = await Promise.all([
+              sb(`bookings?visit_date=eq.${encodeURIComponent(vDate)}&status=not.in.(cancelled,no_show)&order=visit_time.asc`),
+              getHolterStore(),
+            ]);
+            const allPassed = dayActive.every((b) => hasVisitPassed(b.visit_date, b.visit_time, todayKyiv, nowKyiv));
+            const remainingUnpaid = dayActive.filter((b) => b.payment_status === "unpaid");
+            if (dayActive.length > 0 && allPassed && remainingUnpaid.length === 0) {
+              const cash = dayActive.filter((b) => b.payment_status === "cash").reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+              const card = dayActive.filter((b) => b.payment_status === "card").reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+              const total = cash + card;
+              const missingHolters = dayActive.filter((b) => isHolterBooking(b) && !(Number(holterStore.by_booking[String(b.id)]?.fee) > 0));
+              const holterNote = missingHolters.length
+                ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => h.patient_name).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
+                : "";
+              const lines = dayActive.map((b, i) => {
+                const p = b.payment_status === "cash" ? `💵 Готівка ${b.paid_amount} грн` : `💳 Карта ${b.paid_amount} грн`;
+                return `${i + 1}. ${b.visit_time} — ${b.patient_name} (${b.service_name}) · ${p}`;
+              });
+              await sendTelegram(
+                `✅ <b>День ${vDate} повністю закрито — ЕХО ПУЛЬС</b>\n\n` +
+                lines.join("\n") +
+                `\n\n👥 Візитів: <b>${dayActive.length}</b>\n` +
+                `💵 Готівка: <b>${cash.toLocaleString("uk-UA")} грн</b>\n` +
+                `💳 Карта: <b>${card.toLocaleString("uk-UA")} грн</b>\n` +
+                `💰 <b>Разом каса за день: ${total.toLocaleString("uk-UA")} грн</b>` +
+                holterNote
+              ).catch(() => {});
+            }
+          }
+        }
+
+        return json({ ok: true, receipt: recObj, booking: { ...saved, receipt: recObj } });
+      }
+
+      if (method === "POST" && path === "/api/admin/checkbox/storno") {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.enabled || !cfg.configured) {
+          return json({ error: "Checkbox ПРРО вимкнено або не налаштовано" }, 400);
+        }
+        const body = await req.json();
+        const bookingId = String(body.booking_id || "").trim();
+        if (!bookingId) return json({ error: "Вкажіть запис для сторно" }, 400);
+
+        const receiptsMap = await getCheckboxReceiptsMap();
+        const rec = receiptsMap[bookingId];
+        if (!rec || rec.returned_receipt_id) {
+          return json({ error: "Активний фіскальний чек для цього запису не знайдено або вже сторновано." }, 404);
+        }
+
+        const token = await checkboxSignIn(cfg);
+        await checkboxEnsureShiftOpen(cfg, token);
+
+        const returnId = crypto.randomUUID();
+        const retBody = {
+          id: returnId,
+          goods: (rec.goods || []).map((g) => ({ ...g, is_return: true })),
+          payments: [
+            {
+              type: rec.payment_status === "card" ? "CASHLESS" : "CASH",
+              value: Math.round(Number(rec.amount || 0)) * 100,
+              label: rec.payment_status === "card" ? "Картка" : "Готівка",
+            },
+          ],
+        };
+        await checkboxFetch("/receipts/sell", { method: "POST", body: retBody, licenseKey: cfg.license_key, token });
+
+        let rInfo = null;
+        for (let i = 0; i < 16; i++) {
+          await sleepMs(500);
+          rInfo = await checkboxFetch(`/receipts/${encodeURIComponent(returnId)}`, { licenseKey: cfg.license_key, token });
+          if (rInfo && (rInfo.status === "DONE" || rInfo.status === "ERROR")) break;
+        }
+        if (!rInfo || rInfo.status === "ERROR") {
+          throw new Error(rInfo?.error_message || "Помилка формування чека повернення (сторно) в Checkbox");
+        }
+
+        rec.returned_receipt_id = returnId;
+        rec.returned_fiscal_code = rInfo.fiscal_code || "";
+        rec.returned_at = new Date().toISOString();
+        receiptsMap[bookingId] = rec;
+        await saveCheckboxReceiptsMap(receiptsMap);
+
+        await sb(`bookings?id=eq.${encodeURIComponent(bookingId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ payment_status: "unpaid", paid_amount: 0 }),
+        });
+
+        return json({ ok: true, receipt: rec, return_fiscal_code: rec.returned_fiscal_code });
+      }
+
+      if (method === "GET" && path.startsWith("/api/admin/checkbox/receipt/") && path.endsWith("/html")) {
+        const cfg = await getCheckboxConfig();
+        if (!cfg.configured) return new Response("Checkbox not configured", { status: 400 });
+        const parts = path.split("/");
+        const receiptId = parts[parts.length - 2];
+        const token = await checkboxSignIn(cfg);
+        const html = await checkboxFetch(`/receipts/${encodeURIComponent(receiptId)}/html`, {
+          licenseKey: cfg.license_key,
+          token,
+          rawText: true,
+        });
+        return new Response(html, {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+        });
       }
     }
 
@@ -2106,6 +2525,18 @@ async function runRemindersCron() {
             `\n<i>Перейдіть в адмінку (вкладка «🫀 Холтер · Скакун») та вкажіть суму за розшифровку.</i>`
           : "";
 
+        let cbShiftNote = "";
+        try {
+          const cbCfg = await getCheckboxConfig();
+          if (cbCfg.enabled && cbCfg.configured) {
+            const cbTok = await checkboxSignIn(cbCfg);
+            const cbSh = await checkboxFetch("/cashier/shift", { licenseKey: cbCfg.license_key, token: cbTok, timeoutMs: 4000 });
+            if (cbSh && cbSh.status === "OPENED") {
+              cbShiftNote = `\n\n🧾 <i>Касова зміна Checkbox (№${cbSh.serial || ""}) ще відкрита — не забудьте закрити Z-звіт в адмінці.</i>`;
+            }
+          }
+        } catch {}
+
         const eodMsg =
           `📊 <b>Підсумок дня (${today}) — ЕХО ПУЛЬС</b>\n\n` +
           `👥 Візитів: <b>${todayRows.length}</b>\n` +
@@ -2114,6 +2545,7 @@ async function runRemindersCron() {
           `💰 <b>Разом каса: ${total.toLocaleString("uk-UA")} грн</b>` +
           unpaidBlock +
           holterBlock +
+          cbShiftNote +
           closingLine;
 
         await sendTg(token, chatId, eodMsg, [[{ text: "⚙️ Відкрити адмінку", url: "https://ehopuls.if.ua/admin" }]]);

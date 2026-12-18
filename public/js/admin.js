@@ -28,6 +28,10 @@
     dashboard: null,
     rescheduleTarget: null,
     editServicesTarget: null,
+    checkboxStatus: null,
+    cbPayTarget: null,
+    cbPayType: "",
+    cbDoneReceipt: null,
   };
 
   function isHolterBooking(b) {
@@ -121,6 +125,154 @@
     await loadHolter();
     await loadFinance();
     await loadSettings();
+    loadCheckboxStatus();
+  }
+
+  /* ─── Checkbox ПРРО ─── */
+  async function loadCheckboxStatus() {
+    const bar = document.getElementById("checkboxBar");
+    if (!bar) return;
+    try {
+      const st = await api("/api/admin/checkbox/status");
+      state.checkboxStatus = st;
+      if (!st || !st.enabled || !st.configured) {
+        bar.style.display = "none";
+        return;
+      }
+      bar.style.display = "flex";
+      const pill = document.getElementById("cbModePill");
+      const txt = document.getElementById("cbShiftText");
+      const sums = document.getElementById("cbShiftSums");
+      const openBtn = document.getElementById("cbOpenShiftBtn");
+      const closeBtn = document.getElementById("cbCloseShiftBtn");
+
+      bar.classList.toggle("is-test", Boolean(st.is_test));
+      bar.classList.toggle("is-open", Boolean(st.shift && st.shift.status === "OPENED"));
+
+      if (!st.connected) {
+        pill.className = "cb-mode-pill";
+        pill.textContent = "⚠️ Checkbox: помилка";
+        txt.textContent = st.error || "Не вдалося підключитися до каси";
+        sums.textContent = "";
+        openBtn.style.display = "none";
+        closeBtn.style.display = "none";
+        return;
+      }
+
+      pill.className = `cb-mode-pill ${st.is_test ? "is-test" : "is-live"}`;
+      pill.textContent = st.is_test
+        ? `🟡 ТЕСТОВА КАСА (${st.fiscal_number || "TEST"})`
+        : `🟢 БОЙОВА КАСА (ФН ${st.fiscal_number || ""})`;
+
+      if (st.shift && st.shift.status === "OPENED") {
+        txt.textContent = `Зміна №${st.shift.serial || ""} відкрита · ${st.cashier_name || "Касир"}`;
+        const netCash = Math.max(0, (st.shift.cash_sales || 0) - (st.shift.cash_returns || 0));
+        const netCard = Math.max(0, (st.shift.card_sales || 0) - (st.shift.card_returns || 0));
+        sums.textContent = `Готівка: ${fmtMoney(netCash)} · Карта: ${fmtMoney(netCard)}`;
+        openBtn.style.display = "none";
+        closeBtn.style.display = "inline-flex";
+      } else {
+        txt.textContent = `Зміна закрита · ${st.cashier_name || "Касир"} (відкриється автоматично при першому чеку)`;
+        sums.textContent = "";
+        openBtn.style.display = "inline-flex";
+        closeBtn.style.display = "none";
+      }
+    } catch (ex) {
+      bar.style.display = "none";
+    }
+  }
+
+  function buildReceiptPreviewLines(bk) {
+    const svcs = state.catalog?.services || [];
+    const totalUah = Math.max(0, Math.round(Number(bk.price || 0)));
+    const parts = String(bk.service_name || "").split(" + ").map((x) => x.trim()).filter(Boolean);
+    const matched = [];
+    let sum = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const found = svcs.find((s) => s.name === parts[i]) || (i === 0 ? svcs.find((s) => s.id === bk.service_id) : null);
+      if (found && Number(found.price) > 0) {
+        const pr = Math.round(Number(found.price));
+        matched.push({ name: found.name, price: pr });
+        sum += pr;
+      }
+    }
+    if (matched.length && sum === totalUah) return matched;
+    return [{ name: bk.service_name || "Медична послуга", price: totalUah }];
+  }
+
+  function openCheckboxPayModal(bk, payType) {
+    state.cbPayTarget = bk;
+    state.cbPayType = payType;
+    const isTest = state.checkboxStatus ? Boolean(state.checkboxStatus.is_test) : true;
+    const banner = document.getElementById("cbPayModeBanner");
+    if (banner) {
+      banner.className = `cb-pay-banner ${isTest ? "is-test" : "is-live"}`;
+      banner.textContent = isTest
+        ? "🟡 ТЕСТОВИЙ РЕЖИМ — тестовий чек (у реальну податкову ДПС не передається)"
+        : "🟢 БОЙОВИЙ РЕЖИМ — фіскальний чек буде зареєстровано в ДПС через Checkbox";
+    }
+    document.getElementById("cbPayPatient").textContent = `${bk.patient_name} · ${bk.visit_date} о ${bk.visit_time}`;
+    const lines = buildReceiptPreviewLines(bk);
+    document.getElementById("cbPayItems").innerHTML = lines
+      .map((it) => `<div class="cb-pay-item-row"><span>${esc(it.name)}</span><strong class="tabular">${fmtMoney(it.price)}</strong></div>`)
+      .join("");
+    document.getElementById("cbPayMethodLabel").textContent =
+      payType === "card" ? "Спосіб оплати: 💳 Картка (термінал)" : "Спосіб оплати: 💵 Готівка";
+    document.getElementById("cbPayTotal").textContent = fmtMoney(bk.price);
+    const err = document.getElementById("cbPayError");
+    err.style.display = "none";
+    const subBtn = document.getElementById("cbPaySubmitBtn");
+    subBtn.disabled = false;
+    subBtn.textContent = "🧾 Підтвердити і видати чек";
+    document.getElementById("checkboxPayModal").classList.add("is-open");
+  }
+
+  function closeCheckboxPayModal() {
+    document.getElementById("checkboxPayModal").classList.remove("is-open");
+    state.cbPayTarget = null;
+    state.cbPayType = "";
+  }
+
+  function openCheckboxDoneModal(rec) {
+    state.cbDoneReceipt = rec;
+    const payLbl = rec.payment_status === "card" ? "💳 Картка" : "💵 Готівка";
+    const modeLbl = rec.is_test ? "🟡 ТЕСТОВИЙ ЧЕК" : "🟢 ФІСКАЛЬНИЙ ЧЕК ДПС";
+    document.getElementById("cbDoneInfo").innerHTML =
+      `<strong>${modeLbl}</strong><br>` +
+      `Фіскальний код: <strong class="tabular">${esc(rec.fiscal_code || rec.receipt_id)}</strong><br>` +
+      `Сума: <strong class="tabular">${fmtMoney(rec.amount)}</strong> · ${payLbl}`;
+    const openLink = document.getElementById("cbDoneOpenLink");
+    if (openLink) openLink.href = rec.url || `https://check.checkbox.ua/${rec.receipt_id}`;
+    document.getElementById("checkboxDoneModal").classList.add("is-open");
+  }
+
+  function closeCheckboxDoneModal() {
+    document.getElementById("checkboxDoneModal").classList.remove("is-open");
+    state.cbDoneReceipt = null;
+  }
+
+  async function printCheckboxReceipt(receiptId) {
+    if (!receiptId) return;
+    try {
+      toast("Завантажуємо чек для друку…");
+      const res = await fetch(`/api/admin/checkbox/receipt/${encodeURIComponent(receiptId)}/html`, {
+        headers: { "X-Admin-Token": state.token },
+      });
+      if (!res.ok) throw new Error("Не вдалося завантажити чек");
+      const html = await res.text();
+      const win = window.open("", "_blank", "width=420,height=680");
+      if (win) {
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+        win.focus();
+        setTimeout(() => { try { win.print(); } catch {} }, 450);
+      } else {
+        window.open(`https://check.checkbox.ua/${encodeURIComponent(receiptId)}`, "_blank", "noopener");
+      }
+    } catch (ex) {
+      toast("Помилка друку: " + ex.message);
+    }
   }
 
   function fmtLocalDate(dt) {
@@ -1521,6 +1673,19 @@
             ? `<span class="pill pill--paid">💳 Карта · ${fmtMoney(b.paid_amount)}</span>`
             : `<span class="pill pill--unpaid">Не закрито · ${fmtMoney(b.price)}</span>`;
 
+        const rec = b.receipt || null;
+        const hasActiveRec = Boolean(rec && !rec.returned_receipt_id);
+        const receiptBlock = hasActiveRec
+          ? `<div class="cb-receipt-row">
+              <span class="pill ${rec.is_test ? "pill--receipt-test" : "pill--receipt"}">🧾 ${rec.is_test ? "ТЕСТ " : ""}${esc(rec.fiscal_code || "Чек")}</span>
+              <button type="button" class="quick-chip js-cb-print" data-rid="${esc(rec.receipt_id)}" title="Друкувати фіскальний чек">🖨️ Друк</button>
+              <button type="button" class="quick-chip js-cb-show" data-id="${b.id}" title="QR-код та посилання на чек">🔗 Чек</button>
+              <button type="button" class="quick-chip js-cb-storno" data-id="${b.id}" title="Офіційний чек повернення (сторно) без повернення грошей на карту">↩️ Сторно</button>
+            </div>`
+          : rec && rec.returned_receipt_id
+          ? `<div class="cb-receipt-row"><span class="pill pill--storno">↩️ Сторно ${esc(rec.returned_fiscal_code || "")}</span></div>`
+          : "";
+
         return `
           <article class="appt-card ${isCancelled ? "is-cancelled" : ""}" data-id="${b.id}">
             <div>
@@ -1568,6 +1733,7 @@
                 <button type="button" class="pay-chip js-pay ${b.payment_status === "cash" ? "is-active" : ""}" data-id="${b.id}" data-pay="cash">💵 Готівка</button>
                 <button type="button" class="pay-chip js-pay ${b.payment_status === "card" ? "is-active" : ""}" data-id="${b.id}" data-pay="card">💳 Карта</button>
               </div>
+              ${receiptBlock}
             </div>
           </article>
         `;
@@ -1620,6 +1786,26 @@
     list.querySelectorAll(".js-pay").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pay = btn.dataset.pay;
+        const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
+        const cbOn = Boolean(state.dashboard?.checkbox_enabled);
+        const activeRec = bk?.receipt && !bk.receipt.returned_receipt_id ? bk.receipt : null;
+
+        if (cbOn) {
+          if (pay === "unpaid") {
+            if (activeRec) {
+              return toast("Спочатку сторнуйте фіскальний чек («↩️ Сторно»)");
+            }
+          } else if (pay === "cash" || pay === "card") {
+            if (activeRec) {
+              if (activeRec.payment_status === pay) {
+                return toast(`Фіскальний чек (${activeRec.fiscal_code || "видано"}) вже сформовано`);
+              }
+              return toast("Спочатку натисніть «↩️ Сторно» старого чека, а потім пробийте правильний");
+            }
+            if (bk) return openCheckboxPayModal(bk, pay);
+          }
+        }
+
         const payload = { payment_status: pay };
         if (pay === "cash" || pay === "card") payload.status = "completed";
         await api(`/api/admin/bookings/${btn.dataset.id}`, {
@@ -1628,6 +1814,41 @@
         });
         toast(pay === "unpaid" ? "Оплату скинуто" : "Оплату зафіксовано");
         loadDashboard();
+      });
+    });
+
+    list.querySelectorAll(".js-cb-print").forEach((btn) => {
+      btn.addEventListener("click", () => printCheckboxReceipt(btn.dataset.rid));
+    });
+
+    list.querySelectorAll(".js-cb-show").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
+        if (bk?.receipt) openCheckboxDoneModal(bk.receipt);
+      });
+    });
+
+    list.querySelectorAll(".js-cb-storno").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const bk = rows.find((r) => String(r.id) === String(btn.dataset.id));
+        if (!bk?.receipt) return;
+        const pLbl = bk.receipt.payment_status === "card" ? "Картка" : "Готівка";
+        if (!confirm(`Сторнувати фіскальний чек ${bk.receipt.fiscal_code || ""} (${fmtMoney(bk.receipt.amount)}, ${pLbl})?\n\nУ податкову піде офіційний чек повернення, гроші з банківської картки пацієнту НЕ списуються. Після цього зможете видати новий правильний чек.`)) {
+          return;
+        }
+        try {
+          btn.disabled = true;
+          const res = await api("/api/admin/checkbox/storno", {
+            method: "POST",
+            body: JSON.stringify({ booking_id: bk.id }),
+          });
+          toast(`Чек сторновано (${res.return_fiscal_code || "OK"})! Тепер можна видати правильний чек.`);
+          await loadDashboard();
+          loadCheckboxStatus();
+        } catch (ex) {
+          toast("Помилка сторно: " + ex.message);
+          btn.disabled = false;
+        }
       });
     });
 
@@ -2362,10 +2583,21 @@
       telegram_enabled: Boolean(s.telegram_enabled),
       telegram_chat_id: s.telegram_chat_id || "",
       bot_prefs: s.bot_prefs || {},
+      checkbox_enabled: Boolean(s.checkbox_enabled),
     });
     document.getElementById("tgEnabled").checked = Boolean(s.telegram_enabled);
     document.getElementById("tgToken").value = s.telegram_bot_token || "";
     document.getElementById("tgChatId").value = s.telegram_chat_id || "";
+    const cbEn = document.getElementById("cbEnabled");
+    if (cbEn) cbEn.checked = Boolean(s.checkbox_enabled);
+    const cbKeyInp = document.getElementById("cbLicenseKey");
+    if (cbKeyInp) cbKeyInp.value = "";
+    const cbPinInp = document.getElementById("cbCashierPin");
+    if (cbPinInp) cbPinInp.value = "";
+    const cbKeySt = document.getElementById("cbKeyStatus");
+    if (cbKeySt) cbKeySt.textContent = s.checkbox_license_masked ? `Поточний ключ: ${s.checkbox_license_masked}` : "Ключ ще не задано";
+    const cbPinSt = document.getElementById("cbPinStatus");
+    if (cbPinSt) cbPinSt.textContent = s.checkbox_has_pin ? "PIN-код збережено" : "PIN-код ще не задано";
     const bp = s.bot_prefs || {};
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = v !== false; };
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
@@ -2407,8 +2639,12 @@
       telegram_enabled: Boolean(document.getElementById("tgEnabled")?.checked),
       telegram_chat_id: (document.getElementById("tgChatId")?.value || "").trim(),
       bot_prefs: readCurrentBotPrefsFromForm(),
+      checkbox_enabled: Boolean(document.getElementById("cbEnabled")?.checked),
     });
-    const hasNewToken = Boolean((document.getElementById("tgToken")?.value || "").trim());
+    const hasNewToken =
+      Boolean((document.getElementById("tgToken")?.value || "").trim()) ||
+      Boolean((document.getElementById("cbLicenseKey")?.value || "").trim()) ||
+      Boolean((document.getElementById("cbCashierPin")?.value || "").trim());
     const changed = hasNewToken || (state.initialBotSnapshot && snapNow !== state.initialBotSnapshot);
     const wrap = document.getElementById("botConfirmPwWrap");
     if (wrap) wrap.style.display = changed ? "block" : "none";
@@ -2872,6 +3108,9 @@
             telegram_bot_token: document.getElementById("tgToken").value.trim(),
             telegram_chat_id: document.getElementById("tgChatId").value.trim(),
             bot_prefs: readCurrentBotPrefsFromForm(),
+            checkbox_enabled: Boolean(document.getElementById("cbEnabled")?.checked),
+            checkbox_license_key: (document.getElementById("cbLicenseKey")?.value || "").trim(),
+            checkbox_cashier_pin: (document.getElementById("cbCashierPin")?.value || "").trim(),
             confirm_password: confirmPw,
             weekday_start: document.getElementById("wdStart").value,
             weekday_end: document.getElementById("wdEnd").value,
@@ -2883,8 +3122,9 @@
         state.catalog = await fetch("/api/catalog").then((r) => r.json());
         populateContentEditor();
         populateBlockTimeOptions();
-        loadDashboard();
-        toast("Налаштування бота та графіка збережено!");
+        await loadDashboard();
+        loadCheckboxStatus();
+        toast("Налаштування бота, ПРРО та графіка збережено!");
       } catch (ex) {
         toast("Помилка: " + ex.message);
       }
@@ -2962,6 +3202,107 @@
         toast("Тестове повідомлення надіслано в Telegram!");
       } catch (ex) {
         toast(ex.message);
+      }
+    });
+
+    document.getElementById("cbRefreshShiftBtn")?.addEventListener("click", async () => {
+      await loadCheckboxStatus();
+      toast("Стан каси Checkbox оновлено");
+    });
+
+    document.getElementById("cbTestStatusBtn")?.addEventListener("click", async () => {
+      try {
+        const st = await api("/api/admin/checkbox/status");
+        if (!st.configured) return toast("Спочатку введіть Ключ ліцензії та PIN-код і натисніть «Зберегти налаштування»");
+        if (!st.connected) return toast("Помилка підключення: " + (st.error || "перевірте ключ і PIN"));
+        toast(`Підключено! ${st.is_test ? "ТЕСТОВА" : "БОЙОВА"} каса ${st.fiscal_number || ""} · ${st.cashier_name || ""}`);
+        loadCheckboxStatus();
+      } catch (ex) {
+        toast("Помилка: " + ex.message);
+      }
+    });
+
+    document.getElementById("cbOpenShiftBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("cbOpenShiftBtn");
+      try {
+        btn.disabled = true;
+        btn.textContent = "Відкриваємо…";
+        await api("/api/admin/checkbox/shift/open", { method: "POST" });
+        toast("Касову зміну Checkbox відкрито!");
+        await loadCheckboxStatus();
+      } catch (ex) {
+        toast("Помилка відкриття зміни: " + ex.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "▶ Відкрити зміну";
+      }
+    });
+
+    document.getElementById("cbCloseShiftBtn")?.addEventListener("click", async () => {
+      if (!confirm("Закрити поточну касову зміну Checkbox і сформувати Z-звіт за день?")) return;
+      const btn = document.getElementById("cbCloseShiftBtn");
+      try {
+        btn.disabled = true;
+        btn.textContent = "Закриваємо…";
+        await api("/api/admin/checkbox/shift/close", { method: "POST" });
+        toast("Зміну закрито, Z-звіт сформовано!");
+        await loadCheckboxStatus();
+      } catch (ex) {
+        toast("Помилка закриття зміни: " + ex.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "■ Закрити зміну (Z-звіт)";
+      }
+    });
+
+    document.getElementById("closeCbPayBtn")?.addEventListener("click", closeCheckboxPayModal);
+    document.getElementById("cancelCbPayBtn")?.addEventListener("click", closeCheckboxPayModal);
+    document.getElementById("checkboxPayModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "checkboxPayModal") closeCheckboxPayModal();
+    });
+    document.getElementById("cbPaySubmitBtn")?.addEventListener("click", async () => {
+      const bk = state.cbPayTarget;
+      const payType = state.cbPayType;
+      const err = document.getElementById("cbPayError");
+      const btn = document.getElementById("cbPaySubmitBtn");
+      if (!bk || !payType) return;
+      err.style.display = "none";
+      btn.disabled = true;
+      btn.textContent = "Фіскалізація чека…";
+      try {
+        const res = await api("/api/admin/checkbox/receipt", {
+          method: "POST",
+          body: JSON.stringify({ booking_id: bk.id, payment_status: payType }),
+        });
+        closeCheckboxPayModal();
+        toast(`Чек ${res.receipt?.fiscal_code || ""} сформовано!`);
+        await loadDashboard();
+        loadCheckboxStatus();
+        if (state.finData || state.activeTab === "finance") loadFinance();
+        if (res.receipt) openCheckboxDoneModal(res.receipt);
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.style.display = "block";
+        btn.disabled = false;
+        btn.textContent = "🧾 Підтвердити і видати чек";
+      }
+    });
+
+    document.getElementById("closeCbDoneBtn")?.addEventListener("click", closeCheckboxDoneModal);
+    document.getElementById("checkboxDoneModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "checkboxDoneModal") closeCheckboxDoneModal();
+    });
+    document.getElementById("cbDonePrintBtn")?.addEventListener("click", () => {
+      if (state.cbDoneReceipt?.receipt_id) printCheckboxReceipt(state.cbDoneReceipt.receipt_id);
+    });
+    document.getElementById("cbDoneCopyBtn")?.addEventListener("click", async () => {
+      const url = state.cbDoneReceipt?.url || (state.cbDoneReceipt?.receipt_id ? `https://check.checkbox.ua/${state.cbDoneReceipt.receipt_id}` : "");
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(`Ваш фіскальний чек «ЕХО ПУЛЬС»: ${url}`);
+        toast("Посилання на чек скопійовано — можна вставити у Viber/SMS!");
+      } catch {
+        prompt("Скопіюйте посилання на чек:", url);
       }
     });
 

@@ -1112,6 +1112,131 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   color: var(--ok);
 }
 
+.cb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 11px 16px;
+  margin-bottom: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.cb-bar.is-open {
+  border-color: rgba(31, 107, 78, 0.35);
+  background: rgba(31, 107, 78, 0.04);
+}
+
+.cb-bar.is-test {
+  border-style: dashed;
+  border-color: rgba(180, 104, 20, 0.5);
+}
+
+.cb-bar-left,
+.cb-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.cb-mode-pill {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--obsidian);
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+
+.cb-mode-pill.is-test {
+  background: var(--warn);
+  color: #fff;
+}
+
+.cb-mode-pill.is-live {
+  background: var(--ok);
+  color: #fff;
+}
+
+.cb-shift-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cb-shift-sums {
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+  margin-right: 4px;
+}
+
+.cb-pay-banner {
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.cb-pay-banner.is-test {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid rgba(180, 104, 20, 0.3);
+}
+
+.cb-pay-banner.is-live {
+  background: rgba(31, 107, 78, 0.09);
+  color: var(--ok);
+  border: 1px solid rgba(31, 107, 78, 0.25);
+}
+
+.cb-pay-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.cb-pay-item-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cb-receipt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.pill--receipt {
+  background: rgba(31, 107, 78, 0.12);
+  color: var(--ok);
+  font-weight: 700;
+}
+
+.pill--receipt-test {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.pill--storno {
+  background: rgba(156, 43, 60, 0.1);
+  color: var(--pulse);
+}
+
 .toast {
   position: fixed;
   top: 74px;

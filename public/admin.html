@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=20261216k" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=20261218a" />
 </head>
 <body>
 
@@ -74,6 +74,20 @@
           <div class="kpi-val tabular" id="kpiMonthPaid">0 ₴</div>
           <div class="kpi-sub" id="kpiMonthSplit">Готівка: 0 ₴ · Карта: 0 ₴</div>
           <div class="kpi-sub" id="kpiMonthNet" style="color:var(--ok);font-weight:600;margin-top:2px;"></div>
+        </div>
+      </section>
+
+      <!-- Checkbox ПРРО Shift Bar -->
+      <section class="cb-bar" id="checkboxBar" style="display:none;">
+        <div class="cb-bar-left">
+          <span class="cb-mode-pill" id="cbModePill">🧾 Checkbox ПРРО</span>
+          <span class="cb-shift-text" id="cbShiftText">Перевірка стану зміни…</span>
+        </div>
+        <div class="cb-bar-actions">
+          <span class="cb-shift-sums tabular" id="cbShiftSums"></span>
+          <button type="button" class="btn btn--primary btn--sm" id="cbOpenShiftBtn" style="display:none;">▶ Відкрити зміну</button>
+          <button type="button" class="btn btn--danger btn--sm" id="cbCloseShiftBtn" style="display:none;">■ Закрити зміну (Z-звіт)</button>
+          <button type="button" class="btn btn--outline btn--sm" id="cbRefreshShiftBtn" title="Оновити статус каси Checkbox">↻</button>
         </div>
       </section>
 
@@ -469,7 +483,7 @@
                 </div>
 
                 <div id="botConfirmPwWrap" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
-                  <label class="label" for="botConfirmPassword" style="color:var(--pulse);">🔒 Поточний пароль адмінки (для підтвердження змін бота)</label>
+                  <label class="label" for="botConfirmPassword" style="color:var(--pulse);">🔒 Поточний пароль адмінки (для підтвердження змін бота / ПРРО)</label>
                   <input type="password" id="botConfirmPassword" class="input" placeholder="Введіть поточний пароль" autocomplete="current-password" />
                 </div>
               </div>
@@ -487,6 +501,30 @@
                   </div>
                 </div>
               </details>
+
+              <div class="bot-prefs-box" style="margin-top:14px;">
+                <div class="bot-prefs-title">🧾 Касовий апарат Checkbox ПРРО</div>
+                <p class="bot-prefs-hint" id="cbSettingsHint">Коли увімкнено — кнопки «Готівка» та «Карта» видають фіскальний чек із підтвердженням, друком та сторно.</p>
+                <div class="form-row" style="margin-bottom:10px;">
+                  <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;font-size:0.88rem;">
+                    <input type="checkbox" id="cbEnabled" class="js-bot-setting" />
+                    Увімкнути видачу фіскальних чеків через Checkbox
+                  </label>
+                </div>
+                <div class="form-grid-2 form-row" style="margin-bottom:10px;">
+                  <div>
+                    <label class="label" for="cbLicenseKey">Ключ ліцензії каси (залиште порожнім, щоб не змінювати)</label>
+                    <input type="text" id="cbLicenseKey" class="input tabular js-bot-setting" placeholder="test7317…" autocomplete="off" />
+                    <div id="cbKeyStatus" style="font-size:0.75rem;color:var(--ink-muted);margin-top:4px;"></div>
+                  </div>
+                  <div>
+                    <label class="label" for="cbCashierPin">PIN-код касира (залиште порожнім, щоб не змінювати)</label>
+                    <input type="password" id="cbCashierPin" class="input tabular js-bot-setting" placeholder="1409088162" autocomplete="off" />
+                    <div id="cbPinStatus" style="font-size:0.75rem;color:var(--ink-muted);margin-top:4px;"></div>
+                  </div>
+                </div>
+                <button type="button" class="btn btn--outline btn--sm" id="cbTestStatusBtn">Перевірити зв’язок із Checkbox</button>
+              </div>
 
               <div class="form-row" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--line);">
                 <h4 style="margin:0 0 10px;font-size:0.95rem;">Графік календаря онлайн-запису</h4>
@@ -756,9 +794,47 @@
     </div>
   </div>
 
+  <!-- ─── Modal: Checkbox Confirm Fiscal Receipt ─── -->
+  <div class="modal-backdrop" id="checkboxPayModal">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head">
+        <h2>Підтвердження фіскального чека</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeCbPayBtn">✕</button>
+      </div>
+      <div id="cbPayModeBanner" class="cb-pay-banner"></div>
+      <div id="cbPayPatient" style="font-size:0.9rem;font-weight:700;color:var(--obsidian);margin-bottom:10px;"></div>
+      <div id="cbPayItems" class="cb-pay-items"></div>
+      <div class="extra-svc-total" style="margin-top:12px;">
+        <span id="cbPayMethodLabel">Оплата:</span>
+        <strong id="cbPayTotal" class="tabular">0 ₴</strong>
+      </div>
+      <div id="cbPayError" style="color:var(--pulse);font-size:0.84rem;margin-top:10px;display:none;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+        <button type="button" class="btn btn--outline" id="cancelCbPayBtn">Скасувати</button>
+        <button type="button" class="btn btn--primary" id="cbPaySubmitBtn">🧾 Підтвердити і видати чек</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─── Modal: Checkbox Receipt Issued (Print / Share) ─── -->
+  <div class="modal-backdrop" id="checkboxDoneModal">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-head">
+        <h2>🧾 Фіскальний чек сформовано</h2>
+        <button type="button" class="btn btn--outline btn--sm" id="closeCbDoneBtn">✕</button>
+      </div>
+      <div id="cbDoneInfo" style="font-size:0.88rem;color:var(--ink-soft);line-height:1.55;margin-bottom:14px;"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button type="button" class="btn btn--primary" id="cbDonePrintBtn">🖨️ Друкувати чек</button>
+        <button type="button" class="btn btn--outline" id="cbDoneCopyBtn">📋 Скопіювати посилання на чек (Viber / SMS)</button>
+        <a class="btn btn--outline" id="cbDoneOpenLink" href="#" target="_blank" rel="noopener" style="text-align:center;">↗ Відкрити чек і QR-код на екрані</a>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script src="/static/js/xlsx-export.js?v=20261216k"></script>
-  <script src="/static/js/admin.js?v=20261216k"></script>
+  <script src="/static/js/xlsx-export.js?v=20261218a"></script>
+  <script src="/static/js/admin.js?v=20261218a"></script>
 </body>
 </html>
