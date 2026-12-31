@@ -2273,13 +2273,43 @@
     timeEl.innerHTML = workingSlots.map((t) => `<option value="${t}">${t}</option>`).join("");
   }
 
+  function syncRescheduleTimeMode() {
+    const isCustom = Boolean(document.getElementById("rsCustomTimeToggle")?.checked);
+    const rsTime = document.getElementById("rsTime");
+    const rsTimeCustom = document.getElementById("rsTimeCustom");
+    if (!rsTime || !rsTimeCustom) return;
+    rsTime.style.display = isCustom ? "none" : "block";
+    rsTime.required = !isCustom;
+    rsTimeCustom.style.display = isCustom ? "block" : "none";
+    rsTimeCustom.required = isCustom;
+  }
+
   function openRescheduleModal(bk) {
     state.rescheduleTarget = bk;
     document.getElementById("rescheduleSummary").textContent =
       `${bk.patient_name} · ${bk.service_name} (зараз: ${bk.visit_date} о ${bk.visit_time})`;
+    const digits = normalizeUaPhone(bk.patient_phone);
+    const contactBar = document.getElementById("rescheduleContactBar");
+    if (contactBar) {
+      contactBar.innerHTML =
+        `<a class="quick-chip tabular" href="tel:+${esc(digits)}">📞 ${esc(bk.patient_phone)}</a>` +
+        `<a class="quick-chip" href="viber://chat?number=%2B${esc(digits)}">Viber ↗</a>` +
+        `<a class="quick-chip" href="https://t.me/+${esc(digits)}" target="_blank" rel="noopener">TG ↗</a>`;
+    }
     const rsDate = document.getElementById("rsDate");
     rsDate.min = todayIsoLocal();
     rsDate.value = bk.visit_date < todayIsoLocal() ? nextWorkingDateIso(todayIsoLocal()) : bk.visit_date;
+    const customToggle = document.getElementById("rsCustomTimeToggle");
+    if (customToggle) customToggle.checked = false;
+    const customTime = document.getElementById("rsTimeCustom");
+    if (customTime) customTime.value = bk.visit_time || "12:00";
+    syncRescheduleTimeMode();
+    const blockOldCb = document.getElementById("rsBlockOldSlot");
+    if (blockOldCb) blockOldCb.checked = false;
+    const blockOldLbl = document.getElementById("rsBlockOldLabel");
+    if (blockOldLbl) {
+      blockOldLbl.textContent = `🔒 Заблокувати старий час (${bk.visit_date} о ${bk.visit_time}) на сайті, щоб ніхто інший на нього не записався`;
+    }
     document.getElementById("rsError").style.display = "none";
     document.getElementById("rescheduleModal").classList.add("is-open");
     refreshRescheduleSlots();
@@ -2862,31 +2892,56 @@
       if (e.target.id === "rescheduleModal") closeRescheduleModal();
     });
     document.getElementById("rsDate").addEventListener("change", refreshRescheduleSlots);
+    document.getElementById("rsCustomTimeToggle")?.addEventListener("change", syncRescheduleTimeMode);
     document.getElementById("rescheduleForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const err = document.getElementById("rsError");
       err.style.display = "none";
       const bk = state.rescheduleTarget;
       const newDate = document.getElementById("rsDate").value;
-      const newTime = document.getElementById("rsTime").value;
+      const isCustom = Boolean(document.getElementById("rsCustomTimeToggle")?.checked);
+      const newTime = isCustom
+        ? (document.getElementById("rsTimeCustom")?.value || "").slice(0, 5)
+        : document.getElementById("rsTime").value;
+      const blockOld = Boolean(document.getElementById("rsBlockOldSlot")?.checked);
       if (!bk || !newDate || !newTime) {
         err.textContent = "Оберіть нову дату та час";
         err.style.display = "block";
         return;
       }
+      const oldDate = bk.visit_date;
+      const oldTime = bk.visit_time;
+      const btn = document.getElementById("rsSubmitBtn");
+      if (btn) btn.disabled = true;
       try {
         await api(`/api/admin/bookings/${bk.id}`, {
           method: "PATCH",
           body: JSON.stringify({ visit_date: newDate, visit_time: newTime }),
         });
+        if (blockOld && (oldDate !== newDate || oldTime !== newTime)) {
+          await api("/api/admin/blocks", {
+            method: "POST",
+            body: JSON.stringify({
+              block_date: oldDate,
+              block_time: oldTime,
+              reason: `Зайнято (перенесено ${bk.patient_name})`,
+            }),
+          }).catch(() => {});
+        }
         closeRescheduleModal();
         state.date = newDate;
         document.getElementById("datePicker").value = newDate;
-        toast(`Запис перенесено на ${newDate} о ${newTime}!`);
+        toast(
+          blockOld && (oldDate !== newDate || oldTime !== newTime)
+            ? `Запис перенесено на ${newDate} о ${newTime}, а ${oldTime} заблоковано на сайті!`
+            : `Запис перенесено на ${newDate} о ${newTime}!`
+        );
         loadDashboard();
       } catch (ex) {
         err.textContent = ex.message;
         err.style.display = "block";
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 

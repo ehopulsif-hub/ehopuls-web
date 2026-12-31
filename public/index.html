@@ -44,7 +44,9 @@
     "description": "Приватний кабінет кардіології та експертної ехокардіографії в Івано-Франківську (вул. Гетьмана Мазепи, 89, навпроти міської клінічної лікарні). Прийом веде лікар-кардіолог та лікар УЗД Гудзенко Марта Олегівна — стаж роботи 16 років, 2-га категорія з кардіології, спеціалізація з кардіології, УЗД та МРТ серця, 3-річне стажування у кардіохірургічній клініці SCCS (Zabrze, Польща). Діагностика на апараті експертного класу Philips EPIQ 5G: ЕХО серця, 3D ЕХО, Speckle Tracking, ЧСЕХО, 12-канальний Холтер ЕКГ, УЗД сонних артерій та щитоподібної залози.",
     "hasMap": "https://maps.google.com/?cid=9205674063248714871",
     "sameAs": [
-      "https://maps.google.com/?cid=9205674063248714871"
+      "https://maps.google.com/?cid=9205674063248714871",
+      "https://www.0342.ua/catalog/index/1475682/eho-puls-kardiologia-ta-eho-serca",
+      "https://www.openstreetmap.org/node/14502585729"
     ],
     "medicalSpecialty": ["Cardiology", "DiagnosticRadiology"],
     "telephone": "+380980719621",
@@ -60,8 +62,8 @@
     },
     "geo": {
       "@type": "GeoCoordinates",
-      "latitude": 48.915357,
-      "longitude": 24.698551
+      "latitude": 48.915580,
+      "longitude": 24.698817
     },
     "openingHoursSpecification": [
       {
@@ -474,7 +476,7 @@
               </div>
               <div>
                 <label class="field-label" for="patientPhone">Номер телефону *</label>
-                <input id="patientPhone" type="tel" class="input tabular" placeholder="+380 (__) ___ __ __" required />
+                <input id="patientPhone" type="tel" inputmode="tel" autocomplete="tel" class="input tabular" placeholder="+380 (__) ___ __ __" required />
               </div>
             </div>
 
@@ -530,7 +532,7 @@
 
             <form id="callbackForm" class="callback-fields" novalidate>
               <input id="cbName" type="text" class="input input--dark" placeholder="Ваше ім’я" />
-              <input id="cbPhone" type="tel" class="input input--dark tabular" placeholder="+380 (__) ___ __ __" required />
+              <input id="cbPhone" type="tel" inputmode="tel" autocomplete="tel" class="input input--dark tabular" placeholder="+380 (__) ___ __ __" required />
               <input id="cbComment" type="text" class="input input--dark" placeholder="Яке обстеження цікавить? (необов’язково)" />
               <button type="submit" class="btn btn--ivory" style="width:100%;margin-top:4px;" id="cbSubmitBtn">
                 Замовити дзвінок

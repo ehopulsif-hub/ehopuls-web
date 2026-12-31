@@ -515,12 +515,12 @@
                 <div class="form-grid-2 form-row" style="margin-bottom:10px;">
                   <div>
                     <label class="label" for="cbLicenseKey">Ключ ліцензії каси (залиште порожнім, щоб не змінювати)</label>
-                    <input type="text" id="cbLicenseKey" class="input tabular js-bot-setting" placeholder="test7317…" autocomplete="off" />
+                    <input type="text" id="cbLicenseKey" class="input tabular js-bot-setting" placeholder="Ключ ліцензії з my.checkbox.ua" autocomplete="off" />
                     <div id="cbKeyStatus" style="font-size:0.75rem;color:var(--ink-muted);margin-top:4px;"></div>
                   </div>
                   <div>
                     <label class="label" for="cbCashierPin">PIN-код касира (залиште порожнім, щоб не змінювати)</label>
-                    <input type="password" id="cbCashierPin" class="input tabular js-bot-setting" placeholder="1409088162" autocomplete="off" />
+                    <input type="password" id="cbCashierPin" class="input tabular js-bot-setting" placeholder="PIN-код касира" autocomplete="off" />
                     <div id="cbPinStatus" style="font-size:0.75rem;color:var(--ink-muted);margin-top:4px;"></div>
                   </div>
                 </div>
@@ -736,12 +736,13 @@
 
   <!-- ─── Modal: Reschedule Booking ─── -->
   <div class="modal-backdrop" id="rescheduleModal">
-    <div class="modal" style="max-width:440px;">
+    <div class="modal" style="max-width:480px;">
       <div class="modal-head">
         <h2>Перенести запис</h2>
         <button type="button" class="btn btn--outline btn--sm" id="closeRescheduleBtn">✕</button>
       </div>
-      <p id="rescheduleSummary" style="margin:0 0 16px;font-size:0.88rem;color:var(--ink-soft);"></p>
+      <p id="rescheduleSummary" style="margin:0 0 10px;font-size:0.88rem;color:var(--ink-soft);"></p>
+      <div id="rescheduleContactBar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;"></div>
       <form id="rescheduleForm">
         <div class="form-grid-2 form-row">
           <div>
@@ -751,12 +752,25 @@
           <div>
             <label class="label">Новий час *</label>
             <select id="rsTime" class="select tabular" required></select>
+            <input type="time" id="rsTimeCustom" class="input tabular" value="12:00" style="display:none;" />
           </div>
+        </div>
+        <div class="form-row" style="margin-top:-2px;">
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--ink-soft);cursor:pointer;">
+            <input type="checkbox" id="rsCustomTimeToggle" />
+            <span>⚡ Вказати довільний час (поза стандартним графіком / вихідний)</span>
+          </label>
+        </div>
+        <div class="form-row" style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);">
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:0.83rem;color:var(--ink);cursor:pointer;line-height:1.4;">
+            <input type="checkbox" id="rsBlockOldSlot" style="margin-top:2px;" />
+            <span id="rsBlockOldLabel">🔒 Заблокувати старий час на сайті, щоб ніхто інший на нього не записався</span>
+          </label>
         </div>
         <div id="rsError" style="color:var(--pulse);font-size:0.84rem;margin-bottom:10px;display:none;"></div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
           <button type="button" class="btn btn--outline" id="cancelRescheduleBtn">Скасувати</button>
-          <button type="submit" class="btn btn--primary">Зберегти новий час</button>
+          <button type="submit" class="btn btn--primary" id="rsSubmitBtn">Зберегти новий час</button>
         </div>
       </form>
     </div>

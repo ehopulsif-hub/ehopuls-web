@@ -648,9 +648,9 @@ async function handleWebRequest(req) {
     if (method === "GET" && (path === "/api/health" || path === "/api/keepalive")) {
       try {
         await sb("settings?select=key&limit=1");
-        return json({ ok: true, db: "connected", keyType: SUPABASE_KEY.startsWith("sb_") ? "sb_secret" : "jwt" });
+        return json({ ok: true, db: "connected" });
       } catch (dbErr) {
-        return json({ ok: false, db_error: dbErr.message, keyType: SUPABASE_KEY.startsWith("sb_") ? "sb_secret" : "jwt" }, 500);
+        return json({ ok: false, error: "Database connection failed" }, 500);
       }
     }
 
@@ -693,13 +693,13 @@ async function handleWebRequest(req) {
       const allowAdmin = path === "/api/admin/bookings";
       if (allowAdmin && !isAdmin) return json({ error: "Потрібна авторизація" }, 401);
       const body = await req.json();
-      const name = String(body.patient_name || "").trim();
-      const phone = String(body.patient_phone || "").trim();
-      const serviceId = String(body.service_id || "").trim();
-      const visitDate = String(body.visit_date || "").trim();
-      const visitTime = String(body.visit_time || "").trim();
-      const notes = String(body.notes || "").trim();
-      const birthDate = String(body.birth_date || "").trim();
+      const name = String(body.patient_name || "").trim().slice(0, 120);
+      const phone = String(body.patient_phone || "").trim().slice(0, 32);
+      const serviceId = String(body.service_id || "").trim().slice(0, 64);
+      const visitDate = String(body.visit_date || "").trim().slice(0, 10);
+      const visitTime = String(body.visit_time || "").trim().slice(0, 5);
+      const notes = String(body.notes || "").trim().slice(0, 500);
+      const birthDate = String(body.birth_date || "").trim().slice(0, 10);
       const isUnplanned = Boolean(body.unplanned);
 
       if (name.length < 2) return json({ error: "Вкажіть ім’я та прізвище" }, 400);
@@ -732,7 +732,7 @@ async function handleWebRequest(req) {
       const source = allowAdmin ? body.source || "phone" : "website";
       const status = allowAdmin ? body.status || "confirmed" : "new";
       const paymentStatus = allowAdmin ? body.payment_status || "unpaid" : "unpaid";
-      const paidAmount = allowAdmin ? Number(body.paid_amount ?? (paymentStatus === "unpaid" ? 0 : svc.price)) : 0;
+      const paidAmount = allowAdmin ? Math.max(0, Number(body.paid_amount ?? (paymentStatus === "unpaid" ? 0 : svc.price)) || 0) : 0;
 
       const created = await sb("bookings", {
         method: "POST",
@@ -779,7 +779,7 @@ async function handleWebRequest(req) {
           : `📞 <b>Новий запис ${code} (внесено в адмінці)</b>`;
 
       await sendTelegram(
-        `${header}\n📅 <b>${visitDate} о ${visitTime}</b> (~${durText})\n🩺 ${svc.name} (${svc.price} грн${payLabel})\n👤 ${name}${dobLine}\n📱 <code>${phone}</code>${notes ? `\n💬 ${notes}` : ""}${prepLine}`
+        `${header}\n📅 <b>${escHtml(visitDate)} о ${escHtml(visitTime)}</b> (~${durText})\n🩺 ${escHtml(svc.name)} (${svc.price} грн${payLabel})\n👤 ${escHtml(name)}${dobLine}\n📱 <code>${escHtml(phone)}</code>${notes ? `\n💬 ${escHtml(notes)}` : ""}${prepLine}`
       ).catch(() => {});
 
       return json({ ok: true, booking, prep: svc.prep }, 201);
@@ -787,9 +787,9 @@ async function handleWebRequest(req) {
 
     if (method === "POST" && path === "/api/callback") {
       const body = await req.json();
-      const phone = String(body.patient_phone || "").trim();
-      const name = String(body.patient_name || "").trim() || "Пацієнт (зворотний дзвінок)";
-      const comment = String(body.comment || "").trim();
+      const phone = String(body.patient_phone || "").trim().slice(0, 32);
+      const name = String(body.patient_name || "").trim().slice(0, 120) || "Пацієнт (зворотний дзвінок)";
+      const comment = String(body.comment || "").trim().slice(0, 500);
       if (phone.length < 7) return json({ error: "Вкажіть коректний номер телефону" }, 400);
 
       const created = await sb("callbacks", {
@@ -799,7 +799,7 @@ async function handleWebRequest(req) {
       });
 
       await sendTelegram(
-        `📞 <b>Запит на дзвінок — ЕХО ПУЛЬС</b>\n👤 ${name}\n📱 <code>${phone}</code>${comment ? `\n💬 ${comment}` : ""}`
+        `📞 <b>Запит на дзвінок — ЕХО ПУЛЬС</b>\n👤 ${escHtml(name)}\n📱 <code>${escHtml(phone)}</code>${comment ? `\n💬 ${escHtml(comment)}` : ""}`
       ).catch(() => {});
 
       return json({ ok: true, id: created[0].id }, 201);
@@ -1253,7 +1253,7 @@ async function handleWebRequest(req) {
             return !(Number(rec.fee) > 0);
           });
           if (!missing.length) return "";
-          const items = missing.map((b) => `• ${b.patient_name} (${b.visit_time})`).join("\n");
+          const items = missing.map((b) => `• ${escHtml(b.patient_name)} (${escHtml(b.visit_time)})`).join("\n");
           return `\n\n🫀 <b>Холтер · Скакун О. З. (не вказано суму):</b>\n${items}\n<i>Вкажіть суму за розшифровку в адмінці (вкладка «🫀 Холтер · Скакун»).</i>`;
         };
 
@@ -1265,7 +1265,7 @@ async function handleWebRequest(req) {
             : `⏳ Не закрито`;
 
         const formatPastLine = (b, idx) =>
-          `${idx + 1}. <b>${b.visit_time}</b> — ${b.patient_name}\n   🩺 ${b.service_name}\n   ${payIcon(b)}`;
+          `${idx + 1}. <b>${escHtml(b.visit_time)}</b> — ${escHtml(b.patient_name)}\n   🩺 ${escHtml(b.service_name)}\n   ${payIcon(b)}`;
 
         const formatFutureLine = (b, idx) => {
           const prepHint =
@@ -1274,7 +1274,7 @@ async function handleWebRequest(req) {
               : b.service_id === "holter_12"
               ? " ℹ️ <i>Холтер: душ + вільна футболка</i>"
               : "";
-          return `${idx + 1}. <b>${b.visit_time}</b> (${b.duration || 30} хв) — ${b.patient_name}\n   🩺 ${b.service_name}\n   📱 <code>${b.patient_phone}</code>${prepHint}`;
+          return `${idx + 1}. <b>${escHtml(b.visit_time)}</b> (${b.duration || 30} хв) — ${escHtml(b.patient_name)}\n   🩺 ${escHtml(b.service_name)}\n   📱 <code>${escHtml(b.patient_phone)}</code>${prepHint}`;
         };
 
         const buildCashSummary = (list) => {
@@ -1684,12 +1684,28 @@ async function handleWebRequest(req) {
         } else if (updates.payment_status === "unpaid") {
           updates.paid_amount = 0;
         }
+        const rescheduled =
+          (updates.visit_date !== undefined && updates.visit_date !== existing.visit_date) ||
+          (updates.visit_time !== undefined && updates.visit_time !== existing.visit_time);
+        if (rescheduled && updates.status === undefined && existing.status === "new") {
+          updates.status = "confirmed";
+        }
         const updated = await sb(`bookings?id=eq.${encodeURIComponent(id)}`, {
           method: "PATCH",
           headers: { Prefer: "return=representation" },
           body: JSON.stringify(updates),
         });
         const saved = updated[0];
+
+        if (rescheduled) {
+          await sendTelegram(
+            `📅 <b>Запис ${escHtml(saved.code)} перенесено — ЕХО ПУЛЬС</b>\n` +
+            `👤 ${escHtml(saved.patient_name)} (<code>${escHtml(saved.patient_phone)}</code>)\n` +
+            `🩺 ${escHtml(saved.service_name)}\n` +
+            `↩️ Було: <s>${escHtml(existing.visit_date)} о ${escHtml(existing.visit_time)}</s>\n` +
+            `➡️ Новий час: <b>${escHtml(saved.visit_date)} о ${escHtml(saved.visit_time)}</b>`
+          ).catch(() => {});
+        }
 
         // Якщо адміністратор щойно закрив оплату (або скасував) по запису за вже минулий/завершений день,
         // і тепер УСІ записи цього дня закриті — бот сам надсилає оновлений фінальний звіт «✅ День закрито»!
@@ -1715,11 +1731,11 @@ async function handleWebRequest(req) {
                 (b) => isHolterBooking(b) && !(Number(holterStore.by_booking[String(b.id)]?.fee) > 0)
               );
               const holterNote = missingHolters.length
-                ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => h.patient_name).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
+                ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => escHtml(h.patient_name)).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
                 : "";
               const lines = dayActive.map((b, i) => {
                 const p = b.payment_status === "cash" ? `💵 Готівка ${b.paid_amount} грн` : `💳 Карта ${b.paid_amount} грн`;
-                return `${i + 1}. ${b.visit_time} — ${b.patient_name} (${b.service_name}) · ${p}`;
+                return `${i + 1}. ${escHtml(b.visit_time)} — ${escHtml(b.patient_name)} (${escHtml(b.service_name)}) · ${p}`;
               });
               await sendTelegram(
                 `✅ <b>День ${vDate} повністю закрито — ЕХО ПУЛЬС</b>\n\n` +
@@ -1779,7 +1795,7 @@ async function handleWebRequest(req) {
         const [sc, botPrefs, cbCfg] = await Promise.all([getScheduleConfig(), getBotPrefs(), getCheckboxConfig()]);
         return json({
           telegram_enabled: (await getSetting("telegram_enabled", process.env.TELEGRAM_BOT_TOKEN ? "1" : "0")) === "1",
-          telegram_bot_token: await getSetting("telegram_bot_token", ""),
+          telegram_bot_token: "",
           telegram_chat_id: await getSetting("telegram_chat_id", process.env.TELEGRAM_CHAT_ID || ""),
           bot_prefs: botPrefs,
           checkbox_enabled: cbCfg.enabled,
@@ -2236,11 +2252,11 @@ async function handleWebRequest(req) {
               const total = cash + card;
               const missingHolters = dayActive.filter((b) => isHolterBooking(b) && !(Number(holterStore.by_booking[String(b.id)]?.fee) > 0));
               const holterNote = missingHolters.length
-                ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => h.patient_name).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
+                ? `\n\n🫀 <i>Не забудьте вказати суму Скакуну за Холтер (${missingHolters.map((h) => escHtml(h.patient_name)).join(", ")}) у вкладці «🫀 Холтер · Скакун».</i>`
                 : "";
               const lines = dayActive.map((b, i) => {
                 const p = b.payment_status === "cash" ? `💵 Готівка ${b.paid_amount} грн` : `💳 Карта ${b.paid_amount} грн`;
-                return `${i + 1}. ${b.visit_time} — ${b.patient_name} (${b.service_name}) · ${p}`;
+                return `${i + 1}. ${escHtml(b.visit_time)} — ${escHtml(b.patient_name)} (${escHtml(b.service_name)}) · ${p}`;
               });
               await sendTelegram(
                 `✅ <b>День ${vDate} повністю закрито — ЕХО ПУЛЬС</b>\n\n` +

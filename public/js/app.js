@@ -412,6 +412,103 @@
 
     document.getElementById("bookingForm").addEventListener("submit", handleBookingSubmit);
     document.getElementById("callbackForm").addEventListener("submit", handleCallbackSubmit);
+    attachUaPhoneMask(document.getElementById("patientPhone"));
+    attachUaPhoneMask(document.getElementById("cbPhone"));
+  }
+
+  const UA_PHONE_CARET_POS = [6, 7, 10, 11, 12, 14, 15, 17, 18, 19];
+
+  function extractUaLocalDigits(raw) {
+    let s = String(raw || "");
+    if (/^\s*\+?380/.test(s)) s = s.replace(/^\s*\+?380/, "");
+    let d = s.replace(/\D/g, "");
+    if (d.length >= 12 && d.startsWith("380")) d = d.slice(3);
+    else if (d.length === 11 && d.startsWith("80")) d = d.slice(2);
+    while (d.startsWith("0")) d = d.slice(1);
+    return d.slice(0, 9);
+  }
+
+  function formatUaPhoneMask(digits) {
+    const d = String(digits || "").replace(/\D/g, "").slice(0, 9);
+    const ch = (i) => (i < d.length ? d[i] : "_");
+    return `+380 (${ch(0)}${ch(1)}) ${ch(2)}${ch(3)}${ch(4)} ${ch(5)}${ch(6)} ${ch(7)}${ch(8)}`;
+  }
+
+  function attachUaPhoneMask(input) {
+    if (!input || input.dataset.uaMaskBound) return;
+    input.dataset.uaMaskBound = "1";
+    input.dataset.lastDigits = "";
+
+    const setCaret = (pos) => {
+      try {
+        input.setSelectionRange(pos, pos);
+      } catch (_) {}
+    };
+
+    const syncView = (digits) => {
+      input.dataset.lastDigits = digits;
+      input.value = formatUaPhoneMask(digits);
+      const pos = UA_PHONE_CARET_POS[digits.length] ?? 19;
+      setCaret(pos);
+    };
+
+    input.addEventListener("focus", () => {
+      const digits = extractUaLocalDigits(input.value);
+      syncView(digits);
+      setTimeout(() => setCaret(UA_PHONE_CARET_POS[extractUaLocalDigits(input.value).length] ?? 19), 0);
+    });
+
+    input.addEventListener("click", () => {
+      const digits = extractUaLocalDigits(input.value);
+      const maxPos = UA_PHONE_CARET_POS[digits.length] ?? 19;
+      if (input.selectionStart < 6 || input.selectionStart > maxPos) {
+        setCaret(maxPos);
+      }
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" && input.selectionStart === input.selectionEnd) {
+        const digits = extractUaLocalDigits(input.value);
+        if (!digits.length) {
+          e.preventDefault();
+          setCaret(6);
+          return;
+        }
+        const pos = input.selectionStart;
+        const maxPos = UA_PHONE_CARET_POS[digits.length] ?? 19;
+        if (pos >= maxPos || pos <= 6) {
+          e.preventDefault();
+          syncView(pos <= 6 ? digits : digits.slice(0, -1));
+        }
+      }
+    });
+
+    input.addEventListener("input", (e) => {
+      const prev = input.dataset.lastDigits || "";
+      let digits = extractUaLocalDigits(input.value);
+      if (e && e.inputType === "deleteContentBackward" && digits === prev && prev.length > 0) {
+        digits = prev.slice(0, -1);
+      }
+      syncView(digits);
+    });
+
+    input.addEventListener("paste", (e) => {
+      const pasted = (e.clipboardData || window.clipboardData)?.getData("text");
+      if (!pasted) return;
+      e.preventDefault();
+      syncView(extractUaLocalDigits(pasted));
+    });
+
+    input.addEventListener("blur", () => {
+      const digits = extractUaLocalDigits(input.value);
+      if (!digits.length) {
+        input.value = "";
+        input.dataset.lastDigits = "";
+      } else {
+        input.dataset.lastDigits = digits;
+        input.value = formatUaPhoneMask(digits);
+      }
+    });
   }
 
   function renderDateStrip(dates) {
@@ -651,7 +748,9 @@
     errEl.style.display = "none";
 
     const patient_name = document.getElementById("patientName").value.trim();
-    const patient_phone = document.getElementById("patientPhone").value.trim();
+    const phoneInput = document.getElementById("patientPhone");
+    const phoneDigits = extractUaLocalDigits(phoneInput.value);
+    const patient_phone = phoneDigits.length === 9 ? formatUaPhoneMask(phoneDigits) : "";
     const birth_date = document.getElementById("patientDob")?.value || "";
     const notes = document.getElementById("patientNotes").value.trim();
 
@@ -665,9 +764,10 @@
       errEl.style.display = "block";
       return;
     }
-    if (patient_phone.length < 7) {
-      errEl.textContent = "Вкажіть коректний номер телефону.";
+    if (phoneDigits.length < 9) {
+      errEl.textContent = "Введіть повний номер телефону (9 цифр після +380).";
       errEl.style.display = "block";
+      phoneInput.focus();
       return;
     }
 
@@ -737,13 +837,16 @@
   async function handleCallbackSubmit(e) {
     e.preventDefault();
     const resEl = document.getElementById("cbResult");
-    const phone = document.getElementById("cbPhone").value.trim();
+    const cbPhoneEl = document.getElementById("cbPhone");
+    const cbDigits = extractUaLocalDigits(cbPhoneEl.value);
+    const phone = cbDigits.length === 9 ? formatUaPhoneMask(cbDigits) : "";
     const name = document.getElementById("cbName").value.trim();
     const comment = document.getElementById("cbComment").value.trim();
 
-    if (phone.length < 7) {
+    if (cbDigits.length < 9) {
       resEl.style.display = "block";
-      resEl.innerHTML = `<div style="color:#f5b5be;font-size:0.84rem;">Вкажіть коректний номер телефону.</div>`;
+      resEl.innerHTML = `<div style="color:#f5b5be;font-size:0.84rem;">Введіть повний номер телефону (9 цифр після +380).</div>`;
+      cbPhoneEl.focus();
       return;
     }
 
@@ -761,6 +864,7 @@
       if (!res.ok) throw new Error(data.error || "Помилка");
 
       document.getElementById("callbackForm").reset();
+      cbPhoneEl.dataset.lastDigits = "";
       resEl.style.display = "block";
       resEl.innerHTML = `<div class="callback-ok">✓ Запит надіслано — ми перетелефонуємо вам найближчим часом.</div>`;
     } catch (err) {
