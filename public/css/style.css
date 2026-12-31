@@ -741,6 +741,30 @@ section[id] {
   max-width: 580px;
 }
 
+.price-name-link {
+  color: inherit;
+  transition: color 0.2s var(--ease);
+}
+
+.price-name-link:hover {
+  color: var(--bronze);
+}
+
+.price-more-link {
+  display: inline-block;
+  margin-top: 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--bronze);
+  border-bottom: 1px solid rgba(168, 136, 100, 0.35);
+  transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+
+.price-more-link:hover {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
 .price-prep-tag {
   display: inline-block;
   margin-top: 8px;

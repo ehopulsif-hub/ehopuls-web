@@ -258,6 +258,19 @@
     });
   }
 
+  const SERVICE_PAGE_URLS = {
+    echo_std: "/poslugy/eho-sertsya/",
+    echo_3d: "/poslugy/chseho-3d-eho/",
+    echo_speckle: "/poslugy/chseho-3d-eho/",
+    echo_tee: "/poslugy/chseho-3d-eho/",
+    consult_primary: "/poslugy/kardiolog/",
+    consult_repeat: "/poslugy/kardiolog/",
+    holter_12: "/poslugy/holter-ekg/",
+    ecg: "/poslugy/holter-ekg/",
+    us_carotid: "/poslugy/uzd-sudyn-shyyi/",
+    us_thyroid: "/poslugy/uzd-shchytopodibnoyi/",
+  };
+
   function renderServices() {
     const { services } = state.catalog;
     const categories = ["Усі послуги", ...new Set(services.map((s) => s.category))];
@@ -283,13 +296,21 @@
 
     const ledgerEl = document.getElementById("priceLedger");
     ledgerEl.innerHTML = filtered
-      .map(
-        (s) => `
+      .map((s) => {
+        const pageUrl = SERVICE_PAGE_URLS[s.id] || "";
+        const titleHtml = pageUrl
+          ? `<a href="${pageUrl}" class="price-name-link">${escapeHtml(s.name)}</a>`
+          : escapeHtml(s.name);
+        const moreHtml = pageUrl
+          ? `<a href="${pageUrl}" class="price-more-link">Детальніше про обстеження →</a>`
+          : "";
+        return `
           <div class="price-row">
             <div>
               <div class="price-cat">${escapeHtml(s.category)}</div>
-              <h3 class="price-name">${escapeHtml(s.name)}</h3>
+              <h3 class="price-name">${titleHtml}</h3>
               <p class="price-desc">${escapeHtml(s.desc)}</p>
+              ${moreHtml}
               <span class="price-dur-mobile">⏱ ~${s.duration >= 60 ? "1 год (60 хв)" : s.duration + " хв"}</span>
             </div>
             <div class="price-meta">
@@ -298,8 +319,8 @@
             <div class="price-amount tabular">${formatPrice(s.price)}</div>
             <button type="button" class="price-action" data-book-service="${escapeHtml(s.id)}">Обрати →</button>
           </div>
-        `
-      )
+        `;
+      })
       .join("");
 
     ledgerEl.querySelectorAll("[data-book-service]").forEach((btn) => {
