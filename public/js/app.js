@@ -358,6 +358,11 @@
       )
       .join("");
 
+    const urlSvc = new URLSearchParams(window.location.search).get("service");
+    if (urlSvc && state.catalog.services.some((s) => s.id === urlSvc)) {
+      state.selectedServiceId = urlSvc;
+    }
+
     selectEl.addEventListener("change", () => selectServiceForBooking(selectEl.value));
 
     const sc = state.catalog.schedule || { weekday_end: "17:00", saturday_end: "14:00", saturday_open: false, sunday_open: false };
