@@ -266,9 +266,10 @@
     consult_primary: "/poslugy/kardiolog/",
     consult_repeat: "/poslugy/kardiolog/",
     holter_12: "/poslugy/holter-ekg/",
-    ecg: "/poslugy/holter-ekg/",
+    ecg: "/poslugy/ekg/",
     us_carotid: "/poslugy/uzd-sudyn-shyyi/",
     us_thyroid: "/poslugy/uzd-shchytopodibnoyi/",
+    cholesterol_fast: "/poslugy/holesteryn/",
   };
 
   function renderServices() {

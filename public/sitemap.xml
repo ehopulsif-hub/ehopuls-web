@@ -21,6 +21,11 @@
     <priority>0.9</priority>
   </url>
   <url>
+    <loc>https://ehopuls.if.ua/poslugy/ekg/</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://ehopuls.if.ua/poslugy/kardiolog/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
@@ -34,5 +39,10 @@
     <loc>https://ehopuls.if.ua/poslugy/uzd-shchytopodibnoyi/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://ehopuls.if.ua/poslugy/holesteryn/</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
   </url>
 </urlset>
